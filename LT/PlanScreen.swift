@@ -17,21 +17,51 @@ struct MonthBoard: View {
     @State private var month: Date
     private let isRoot: Bool
 
+    /// 月历水平分页：当前页索引（相对本月的月偏移，0 = 本月），由 `.scrollPosition` 双向绑定
+    @State private var scrollIndex: Int?
+    /// 可翻 ±10 年（覆盖年视图跳月范围）
+    private static let earliestIndex = -120
+    private static let latestIndex = 120
+
     init(month: Date, isRoot: Bool) {
-        _month = State(initialValue: LTData.monthStart(of: month))
+        let start = LTData.monthStart(of: month)
+        let now = LTData.monthStart(of: Date())
+        let diff = LTData.iso.dateComponents([.month], from: now, to: start).month ?? 0
+        _month = State(initialValue: LTData.addMonths(now, min(Self.latestIndex, max(Self.earliestIndex, diff))))
         self.isRoot = isRoot
     }
 
     private var today: Date { LTData.startOfDay(Date()) }
 
-    private var monthCells: [Date?] {
+    private var currentMonthStart: Date { LTData.monthStart(of: Date()) }
+
+    private func month(at index: Int) -> Date {
+        LTData.addMonths(currentMonthStart, index)
+    }
+
+    /// month 相对本月、未夹取的月偏移
+    private func rawOffset(of m: Date) -> Int {
+        LTData.iso.dateComponents([.month], from: currentMonthStart, to: LTData.monthStart(of: m)).month ?? 0
+    }
+
+    private var currentIndex: Int {
+        min(Self.latestIndex, max(Self.earliestIndex, rawOffset(of: month)))
+    }
+
+    /// 换月统一入口：夹取到分页范围内，避免 month 落在页范围外时标题/批注与月历展示错位
+    private func setMonth(_ m: Date) {
+        let idx = rawOffset(of: m)
+        month = month(at: min(Self.latestIndex, max(Self.earliestIndex, idx)))
+    }
+
+    private func monthCells(for m: Date) -> [Date?] {
         let cal = LTData.iso
-        let range = cal.range(of: .day, in: .month, for: month) ?? Range(1...1)
-        let firstWd = cal.component(.weekday, from: month)
+        let range = cal.range(of: .day, in: .month, for: m) ?? Range(1...1)
+        let firstWd = cal.component(.weekday, from: m)
         let offset = (firstWd + 7 - 2) % 7
         var cells: [Date?] = Array(repeating: nil, count: offset)
         for d in range {
-            cells.append(LTData.addDays(month, d - 1))
+            cells.append(LTData.addDays(m, d - 1))
         }
         while cells.count % 7 != 0 { cells.append(nil) }
         return cells
@@ -72,7 +102,7 @@ struct MonthBoard: View {
         ScrollView {
             VStack(spacing: 16) {
                 monthNav
-                monthGrid
+                monthPager
                 weekChips
                 monthPlanCard
                 monthSummaryCard
@@ -107,7 +137,7 @@ struct MonthBoard: View {
         // 布局：[◀] Spacer [月份标题] Spacer [回本月胶囊] [▶]（胶囊仅在非本月时出现，与右箭头间距 8）
         HStack(spacing: 10) {
             Button {
-                month = LTData.addMonths(month, -1)
+                setMonth(LTData.addMonths(month, -1))
                 Haptics.selection()
             } label: {
                 navCircle("chevron.left", dim: false)
@@ -126,7 +156,7 @@ struct MonthBoard: View {
             HStack(spacing: 8) {
                 if !isViewingThisMonth {
                     Button {
-                        month = LTData.monthStart(of: Date())
+                        setMonth(LTData.monthStart(of: Date()))
                         Haptics.selection()
                     } label: {
                         Text("回本月")
@@ -141,7 +171,7 @@ struct MonthBoard: View {
                 }
 
                 Button {
-                    month = LTData.addMonths(month, 1)
+                    setMonth(LTData.addMonths(month, 1))
                     Haptics.selection()
                 } label: {
                     navCircle("chevron.right", dim: false)
@@ -161,9 +191,39 @@ struct MonthBoard: View {
             .contentShape(Circle())
     }
 
-    // MARK: - 月历
+    // MARK: - 月历（水平分页，滑动切换上下月）
 
-    private var monthGrid: some View {
+    /// 月历卡片：一月一页的水平分页滚动（与时间线周条同一套 iOS 17 `.scrollTargetBehavior(.paging)`），
+    /// 跟手与松手吸附交给系统；滑动换月与箭头/回本月双向同步，两个 onChange 互 guard 一次防回环。
+    private var monthPager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(Self.earliestIndex...Self.latestIndex, id: \.self) { index in
+                    monthGrid(for: month(at: index))
+                        .containerRelativeFrame(.horizontal)
+                        .id(index)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollIndicators(.hidden)
+        .scrollPosition(id: $scrollIndex, anchor: .center)
+        .onAppear { scrollIndex = currentIndex }
+        // 手指滑到某一页 → 换月
+        .onChange(of: scrollIndex) { _, new in
+            guard let new, new != currentIndex else { return }
+            month = month(at: new)
+            Haptics.selection()
+        }
+        // 外部换月（箭头按钮 / 回本月）：把分页动画跟过去
+        .onChange(of: currentIndex) { _, new in
+            guard scrollIndex != new else { return }
+            withAnimation(.snappy(duration: 0.3)) { scrollIndex = new }
+        }
+    }
+
+    private func monthGrid(for m: Date) -> some View {
         let stats = dayStats()
         return VStack(spacing: 10) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 8) {
@@ -172,7 +232,7 @@ struct MonthBoard: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                ForEach(Array(monthCells.enumerated()), id: \.offset) { _, cell in
+                ForEach(Array(monthCells(for: m).enumerated()), id: \.offset) { _, cell in
                     if let date = cell {
                         NavigationLink {
                             PlanDayView(date: date)
@@ -253,11 +313,19 @@ struct MonthBoard: View {
         }
     }
 
-    private func slashDate(_ d: Date) -> String {
+    /// 周胶囊的日期标签；DateFormatter 创建开销大（每次 body 会被调 4–6 次），缓存成静态。
+    /// 只在主线程使用（DateFormatter 非线程安全）；时区用 autoupdatingCurrent，
+    /// 缓存 formatter 否则会冻结创建时的时区快照（出行换时区后标签停在旧时区）。
+    private static let slashFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Fmt.zh
         f.dateFormat = "M/d"
-        return f.string(from: d)
+        f.timeZone = .autoupdatingCurrent
+        return f
+    }()
+
+    private func slashDate(_ d: Date) -> String {
+        Self.slashFormatter.string(from: d)
     }
 }
 
