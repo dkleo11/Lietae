@@ -1,0 +1,49 @@
+name: LT
+options:
+  bundleIdPrefix: com.leo
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: "G4J9LCX6M8"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  LT:
+    type: application
+    platform: iOS
+    sources:
+      - LT
+    info:
+      path: LT/Info.plist
+      properties:
+        CFBundleDisplayName: Lietae
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        # 让「文件」App 的「我的 iPhone」下显示「Lietae」文件夹，
+        # 导出的备份 JSON 才能被用户找到（导入时也才能选中）。
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # EventKit 权限说明（iOS 17 完整读写权限弹窗文案）
+        NSCalendarsFullAccessUsageDescription: 同步读取系统日历事件并导出时间记录到日历
+        NSRemindersFullAccessUsageDescription: 同步读取系统提醒事项并导出待办到提醒事项
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.leo.shiji
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  LT:
+    build:
+      targets:
+        LT: all
+    run:
+      config: Debug
