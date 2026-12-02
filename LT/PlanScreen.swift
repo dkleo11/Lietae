@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// 当前月历网格的实际高度（月历分页显式高度用，见 MonthBoard.gridHeight）
+private struct MonthGridHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 struct PlanScreen: View {
     var body: some View {
         NavigationStack {
@@ -19,6 +25,10 @@ struct MonthBoard: View {
 
     /// 月历水平分页：当前页索引（相对本月的月偏移，0 = 本月），由 `.scrollPosition` 双向绑定
     @State private var scrollIndex: Int?
+    /// 月历分页的显式高度。横向分页 ScrollView 嵌在纵向 ScrollView 里不会自适应内容高度
+    /// （内容会被居中裁掉：表头和底部标记裁掉），必须像时间线周条那样显式给 frame(height:)；
+    /// 月份有 5/6 行两种高度，用 PreferenceKey 回传当前月网格实际高度，初值按行数估算
+    @State private var gridHeight: CGFloat
     /// 可翻 ±10 年（覆盖年视图跳月范围）
     private static let earliestIndex = -120
     private static let latestIndex = 120
@@ -27,7 +37,9 @@ struct MonthBoard: View {
         let start = LTData.monthStart(of: month)
         let now = LTData.monthStart(of: Date())
         let diff = LTData.iso.dateComponents([.month], from: now, to: start).month ?? 0
-        _month = State(initialValue: LTData.addMonths(now, min(Self.latestIndex, max(Self.earliestIndex, diff))))
+        let m = LTData.addMonths(now, min(Self.latestIndex, max(Self.earliestIndex, diff)))
+        _month = State(initialValue: m)
+        _gridHeight = State(initialValue: 24 + 16 + 70 * CGFloat(Self.weekRows(in: m)))
         self.isRoot = isRoot
     }
 
@@ -42,6 +54,15 @@ struct MonthBoard: View {
     /// month 相对本月、未夹取的月偏移
     private func rawOffset(of m: Date) -> Int {
         LTData.iso.dateComponents([.month], from: currentMonthStart, to: LTData.monthStart(of: m)).month ?? 0
+    }
+
+    /// 某个月的月历行数（5 或 6）
+    private static func weekRows(in m: Date) -> Int {
+        let cal = LTData.iso
+        let range = cal.range(of: .day, in: .month, for: m) ?? Range(1...1)
+        let firstWd = cal.component(.weekday, from: m)
+        let cells = (firstWd + 7 - 2) % 7 + range.count
+        return Int(ceil(Double(cells) / 7.0))
     }
 
     private var currentIndex: Int {
@@ -197,15 +218,24 @@ struct MonthBoard: View {
     /// 跟手与松手吸附交给系统；滑动换月与箭头/回本月双向同步，两个 onChange 互 guard 一次防回环。
     private var monthPager: some View {
         ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
+            LazyHStack(alignment: .top, spacing: 0) {
                 ForEach(Self.earliestIndex...Self.latestIndex, id: \.self) { index in
                     monthGrid(for: month(at: index))
                         .containerRelativeFrame(.horizontal)
+                        .background {
+                            // 只在当前页放高度探针：换月时高度（5/6 行）跟随
+                            if index == currentIndex {
+                                GeometryReader { geo in
+                                    Color.clear.preference(key: MonthGridHeightKey.self, value: geo.size.height)
+                                }
+                            }
+                        }
                         .id(index)
                 }
             }
             .scrollTargetLayout()
         }
+        .frame(height: gridHeight)
         .scrollTargetBehavior(.paging)
         .scrollIndicators(.hidden)
         .scrollPosition(id: $scrollIndex, anchor: .center)
@@ -220,6 +250,10 @@ struct MonthBoard: View {
         .onChange(of: currentIndex) { _, new in
             guard scrollIndex != new else { return }
             withAnimation(.snappy(duration: 0.3)) { scrollIndex = new }
+        }
+        // 当前月网格实际高度回传（修正估算初值；动态字体也能跟）
+        .onPreferenceChange(MonthGridHeightKey.self) { h in
+            if h > 0, abs(h - gridHeight) > 0.5 { gridHeight = h }
         }
     }
 

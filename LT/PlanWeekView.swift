@@ -29,11 +29,98 @@ struct PlanWeekView: View {
         return min(latestIndex, max(earliestIndex, weeks))
     }
 
+    private var isThisWeek: Bool {
+        LTData.isSameDay(week, LTData.monday(of: Date()))
+    }
+
+    /// 换周统一入口：夹取到分页范围内（与月视图 setMonth 同口径）
+    private func setWeek(_ w: Date) {
+        let start = LTData.monday(of: w)
+        let weeks = LTData.iso.dateComponents([.weekOfYear], from: anchorWeek, to: start).weekOfYear ?? 0
+        week = week(at: min(latestIndex, max(earliestIndex, weeks)))
+    }
+
     private var weekRangeText: String {
         "\(Fmt.dayTitle(week)) – \(Fmt.dayTitle(LTData.addDays(week, 6)))"
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            weekNav
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+            weekPager
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("第 \(LTData.weekNumber(of: week)) 周")
+        .navigationBarTitleDisplayMode(.inline)
+        .readableContent(maxWidth: 820)
+    }
+
+    // MARK: - 周切换（箭头 + 回本周，与月视图 monthNav 同款布局）
+
+    private var weekNav: some View {
+        // 布局：[◀] Spacer [日期范围] Spacer [回本周胶囊] [▶]（胶囊仅非本周时出现）
+        HStack(spacing: 10) {
+            Button {
+                setWeek(LTData.addDays(week, -7))
+                Haptics.selection()
+            } label: {
+                navCircle("chevron.left")
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 12)
+
+            Text(weekRangeText)
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+
+            Spacer(minLength: 12)
+
+            HStack(spacing: 8) {
+                if !isThisWeek {
+                    Button {
+                        setWeek(Date())
+                        Haptics.selection()
+                    } label: {
+                        Text("回本周")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                            .foregroundStyle(Color.accentColor)
+                            .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    setWeek(LTData.addDays(week, 7))
+                    Haptics.selection()
+                } label: {
+                    navCircle("chevron.right")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func navCircle(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.primary)
+            .frame(width: 34, height: 34)
+            .background(Circle().fill(Color(uiColor: .secondarySystemGroupedBackground)))
+            .contentShape(Circle())
+    }
+
+    // MARK: - 周分页
+
+    private var weekPager: some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(earliestIndex...latestIndex, id: \.self) { index in
@@ -54,17 +141,10 @@ struct PlanWeekView: View {
             week = week(at: new)
             Haptics.selection()
         }
-        .navigationTitle("第 \(LTData.weekNumber(of: week)) 周")
-        .navigationBarTitleDisplayMode(.inline)
-        .readableContent(maxWidth: 820)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Text(weekRangeText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
+        // 外部换周（箭头 / 回本周）：把分页动画跟过去
+        .onChange(of: currentIndex) { _, new in
+            guard scrollIndex != new else { return }
+            withAnimation(.snappy(duration: 0.3)) { scrollIndex = new }
         }
     }
 }
