@@ -12,6 +12,10 @@ struct TodoScreen: View {
     @State private var showDone = false
     /// 勾选完成时那一行的 UUID，用来播放完成动画
     @State private var animatingID: UUID?
+    /// 时间敏感的列表每 30 秒重算一次：否则页面开着不动时，
+    /// 到点该出现的一次性待办、循环提醒的下一轮，永远不会自己冒出来
+    @State private var now = Date()
+    private let clock = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     /// 今天（或逾期）该做的：一次性待办（未完成且今天/逾期/无日期）+ 循环待办本轮未勾的
     private var active: [TodoItem] {
@@ -19,7 +23,7 @@ struct TodoScreen: View {
             if t.repeatRule != nil { return t.isDueForList }
             guard !t.isDone else { return false }
             guard let due = t.dueDate else { return true }   // 无日期 = 随时可做
-            return due <= Date()                              // 今天/逾期才出现，未来日期不挤列表
+            return due <= now                              // 今天/逾期才出现，未来日期不挤列表
         }
     }
 
@@ -41,7 +45,7 @@ struct TodoScreen: View {
                     }
 
                     if active.isEmpty {
-                        Text("没有待办。点上面的「新待办」添加一条。")
+                        Text("暂无待办，可点「新待办」添加。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -59,6 +63,18 @@ struct TodoScreen: View {
                 if !done.isEmpty {
                     Section {
                         if showDone {
+                            // 展开态：第一行是收起按钮，点哪儿展开就从哪儿收起
+                            Button {
+                                withAnimation { showDone = false }
+                            } label: {
+                                HStack {
+                                    Image(systemName: "chevron.up.circle")
+                                        .foregroundStyle(.secondary)
+                                    Text("收起已完成")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             ForEach(done) { todo in
                                 TodoRow(todo: todo)
                                     // 已完成的行也能点：一次性待办撤销完成、循环待办撤销本轮
@@ -91,11 +107,7 @@ struct TodoScreen: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("待办")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    AIEntryButton()
-                }
-            }
+            .onReceive(clock) { _ in now = Date() }
             .sheet(isPresented: $editorPresented) {
                 TodoEditor()
             }
@@ -109,6 +121,11 @@ struct TodoScreen: View {
             animatingID = todo.id
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            // 动画期间这行可能已被滑动删除：对象失效后继续读写属性会崩，直接放弃这次写入
+            guard !todo.isDeleted, todo.managedObjectContext != nil else {
+                withAnimation(.easeOut(duration: 0.2)) { animatingID = nil }
+                return
+            }
             todo.toggleDone()
             LTData.save(context)
             // 循环待办的完成态只在 App 内生效，不回写（见 EventKitSync 说明）；
@@ -305,7 +322,7 @@ struct TodoEditor: View {
                     Text("循环")
                 } footer: {
                     if hasRepeat {
-                        Text("开启后从设定时刻起，每隔指定时间重复提醒。勾选完成算一轮，到下次时间会重新出现在待办里。开了「结束日期」则越过该日后不再出现在待办与时间线里。")
+                        Text("开启后，每隔指定时间重复提醒。")
                     }
                 }
             }

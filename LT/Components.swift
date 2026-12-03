@@ -49,6 +49,25 @@ enum Haptics {
 enum Fmt {
     static let zh = Locale(identifier: "zh_CN")
 
+    // DateFormatter 创建开销大（约 1ms/个）且调用点都在渲染热路径上（每行事件 2 次 clock），
+    // 全部静态缓存复用。所有调用点都在主线程（SwiftUI 渲染 / 按钮回调），无并发问题。
+    // 时区统一用 autoupdatingCurrent：缓存的 formatter 会冻结创建时的时区快照，
+    // 出行换时区后时间标签会停在旧时区；跟 iso 缓存「时区变了就重建」的口径保持一致。
+    private static func makeF(_ format: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = zh
+        f.dateFormat = format
+        f.timeZone = .autoupdatingCurrent
+        return f
+    }
+    private static let clockF = makeF("HH:mm")
+    private static let weekdayF = makeF("EEE")
+    private static let dayTitleF = makeF("M月d日")
+    private static let fullDayF = makeF("M月d日 EEEE")
+    private static let monthTitleF = makeF("yyyy 年 M 月")
+    private static let yearTitleF = makeF("yyyy 年")
+    private static let shortMonthF = makeF("M月")
+
     /// 精确到秒的时长：「45 秒」「6 分 33 秒」「2 小时 5 分 3 秒」；整分钟/整小时省略尾部 0
     static func duration(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds))
@@ -66,59 +85,24 @@ enum Fmt {
         return "\(h) 小时 \(rm) 分 \(rs) 秒"
     }
 
-    static func clock(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = zh
-        f.dateFormat = "HH:mm"
-        return f.string(from: d)
-    }
+    static func clock(_ d: Date) -> String { clockF.string(from: d) }
 
     static func range(_ start: Date, _ end: Date?) -> String {
         guard let end else { return "\(clock(start)) 起" }
         return "\(clock(start)) – \(clock(end))"
     }
 
-    static func weekday(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = zh
-        f.dateFormat = "EEE"
-        return f.string(from: d)
-    }
+    static func weekday(_ d: Date) -> String { weekdayF.string(from: d) }
 
-    static func dayTitle(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = zh
-        f.dateFormat = "M月d日"
-        return f.string(from: d)
-    }
+    static func dayTitle(_ d: Date) -> String { dayTitleF.string(from: d) }
 
-    static func fullDay(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = zh
-        f.dateFormat = "M月d日 EEEE"
-        return f.string(from: d)
-    }
+    static func fullDay(_ d: Date) -> String { fullDayF.string(from: d) }
 
-    static func monthTitle(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = zh
-        f.dateFormat = "yyyy 年 M 月"
-        return f.string(from: d)
-    }
+    static func monthTitle(_ d: Date) -> String { monthTitleF.string(from: d) }
 
-    static func yearTitle(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = zh
-        f.dateFormat = "yyyy 年"
-        return f.string(from: d)
-    }
+    static func yearTitle(_ d: Date) -> String { yearTitleF.string(from: d) }
 
-    static func shortMonth(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = zh
-        f.dateFormat = "M月"
-        return f.string(from: d)
-    }
+    static func shortMonth(_ d: Date) -> String { shortMonthF.string(from: d) }
 
     /// 紧凑写法：8h30 / 45m，用于网格里的小字
     static func compact(_ seconds: TimeInterval) -> String {

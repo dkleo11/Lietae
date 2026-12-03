@@ -15,3 +15,9 @@ xcuserdata/
 # 验收截图与日志
 verify-*.png
 *.log
+
+# 设计源文件与验收产物（本地保留，不入库）
+LT.ai
+verify-notifications/
+DEV-README.md
+Lietae-1.0.ipa

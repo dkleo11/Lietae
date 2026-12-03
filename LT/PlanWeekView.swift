@@ -9,6 +9,9 @@ struct PlanWeekView: View {
     @State private var week: Date
     /// 当前页索引（相对锚点周的周偏移），由 `.scrollPosition` 双向绑定
     @State private var scrollIndex: Int?
+    /// 跨天/回前台的渲染刷新令牌（「本周」「今天」高亮用）
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var dayTick = 0
     /// 可回看 2 年、可前看 2 年（与时间线周条一致）
     private let earliestIndex = -104
     private let latestIndex = 104
@@ -55,6 +58,12 @@ struct PlanWeekView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("第 \(LTData.weekNumber(of: week)) 周")
         .navigationBarTitleDisplayMode(.inline)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            dayTick &+= 1
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { dayTick &+= 1 }
+        }
         .readableContent(maxWidth: 820)
     }
 
@@ -205,12 +214,12 @@ private struct WeekBoard: View {
                 PeriodNoteEditor(
                     anchor: week,
                     scope: "week-plan",
-                    placeholder: "这周的关键安排、大块目标…"
+                    placeholder: "本周的关键安排与目标…"
                 )
             } header: {
                 Label("周计划", systemImage: "square.and.pencil")
             } footer: {
-                Text("周一更新一次，这一周的安排都写在这里")
+                Text("每周一更新，本周的安排都写在这里")
             }
 
             Section {
@@ -275,7 +284,7 @@ private struct WeekBoard: View {
                 PeriodNoteEditor(
                     anchor: week,
                     scope: "week-summary",
-                    placeholder: "周日回顾这一周：完成了多少、卡在哪…"
+                    placeholder: "周日回顾：完成了多少、遇到什么问题…"
                 )
             } header: {
                 Label("本周总结", systemImage: "square.and.text.pencil")

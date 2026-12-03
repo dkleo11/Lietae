@@ -1,9 +1,12 @@
 import SwiftUI
 import CoreData
+import UIKit
+import UserNotifications
 
 @main
 struct LTApp: App {
     let persistence = PersistenceController.shared
+    @UIApplicationDelegateAdaptor(LTAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
@@ -12,7 +15,40 @@ struct LTApp: App {
                 .modifier(AppearanceModifier())
                 // 系统同步接线：注册 EKEventStoreChanged 监听；真正是否同步由 autoSync 开关决定
                 .modifier(SystemSyncLifecycle(context: persistence.container.viewContext))
+                // iCloud Drive 数据同步接线：启动 / 前后台 / 30 秒轮询（是否启用由云同步开关决定）
+                .modifier(CloudSyncLifecycle(context: persistence.container.viewContext))
         }
+    }
+}
+
+/// 通知接线：系统通知代理（点击通知 → 跳转）+ 启动时把本地通知排程接管过来
+final class LTAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        NotificationService.shared.start(context: PersistenceController.shared.container.viewContext)
+        return true
+    }
+
+    /// App 在前台时不弹横幅：正在看 App 的人不需要系统再打断一次
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([])
+    }
+
+    /// 点击通知：切到对应标签页 / 推入对应计划页
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        LTRouter.shared.handle(userInfo: response.notification.request.content.userInfo)
+        completionHandler()
     }
 }
 
@@ -85,15 +121,43 @@ struct RootTabView: View {
     @AppStorage("lastTab") private var lastTab = AppTab.timeline.rawValue
     @State private var selection = AppTab.timeline.rawValue
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.managedObjectContext) private var context
+    /// 通知点击 → 切换标签页（消费后清空请求）
+    @ObservedObject private var router = LTRouter.shared
 
     private var current: AppTab { AppTab(rawValue: selection) ?? .timeline }
 
     var body: some View {
-        // iPad / 加大宽度：侧栏；紧凑宽度（iPhone 竖屏）：底部 TabView
-        if hSize == .regular {
-            sidebarLayout
-        } else {
-            tabLayout
+        Group {
+            // iPad / 加大宽度：侧栏；紧凑宽度（iPhone 竖屏）：底部 TabView
+            if hSize == .regular {
+                sidebarLayout
+            } else {
+                tabLayout
+            }
+        }
+        .onAppear {
+            // 冷启动点通知进来时，优先落到通知要求的标签页；否则回到上次所在页
+            if let pending = router.tabRequest {
+                selection = pending.rawValue
+                router.tabRequest = nil
+            } else {
+                selection = lastTab
+            }
+            NotificationService.shared.start(context: context)
+        }
+        .onChange(of: selection) { _, new in
+            lastTab = new
+        }
+        .onChange(of: router.tabRequest) { _, new in
+            guard let tab = new else { return }
+            withAnimation { selection = tab.rawValue }
+            router.tabRequest = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 回前台补一次排程：日历日切换、系统通知设置变化后都能跟上
+            if phase == .active { NotificationService.shared.prefsChanged() }
         }
     }
 
@@ -116,10 +180,6 @@ struct RootTabView: View {
             SettingsScreen()
                 .tabItem { Label("设置", systemImage: "gearshape.fill") }
                 .tag(AppTab.settings.rawValue)
-        }
-        .onAppear { selection = lastTab }
-        .onChange(of: selection) { _, new in
-            lastTab = new
         }
     }
 
@@ -150,10 +210,6 @@ struct RootTabView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onAppear { selection = lastTab }
-        .onChange(of: selection) { _, new in
-            lastTab = new
-        }
     }
 
     private var sidebarBinding: Binding<AppTab?> {
@@ -161,15 +217,5 @@ struct RootTabView: View {
             get: { AppTab(rawValue: selection) },
             set: { if let v = $0 { selection = v.rawValue } }
         )
-    }
-}
-
-extension View {
-    /// ZStack 里按需显示但保持视图存活，避免切走再切回丢导航状态
-    @ViewBuilder
-    func visible(_ on: Bool) -> some View {
-        opacity(on ? 1 : 0)
-            .allowsHitTesting(on)
-            .accessibilityHidden(!on)
     }
 }

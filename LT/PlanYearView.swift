@@ -18,6 +18,9 @@ struct PlanYearView: View {
 
     @State private var yearEvents: [TimeEvent] = []
     @State private var monthNotes: [Date: String] = [:]
+    /// 跨天/回前台的渲染刷新令牌（「今年」高亮与今日入口用）
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var dayTick = 0
 
     init(year: Date) {
         _year = State(initialValue: LTData.yearStart(of: year))
@@ -100,6 +103,12 @@ struct PlanYearView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { reload() }
         .onChange(of: year) { reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            dayTick &+= 1
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { dayTick &+= 1 }
+        }
     }
 
     private var yearNav: some View {

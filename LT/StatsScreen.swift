@@ -10,14 +10,17 @@ struct StatsScreen: View {
     }
 
     @Environment(\.managedObjectContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @State private var scope: Scope = .today
     @State private var events: [TimeEvent] = []
+    /// 计时中：概览/趋势的数字要随时间走（只改渲染源，不重拉数据）
+    @State private var now = Date()
+    private let liveTicker = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     // MARK: - 时间范围
 
     /// 完整周期 [start, end)，end 为开区间
     private var period: (start: Date, end: Date) {
-        let now = Date()
         switch scope {
         case .today:
             let s = LTData.startOfDay(now)
@@ -32,7 +35,7 @@ struct StatsScreen: View {
     }
 
     /// 只统计到此刻（未来时间不计入）
-    private var limitedEnd: Date { min(Date(), period.end) }
+    private var limitedEnd: Date { min(now, period.end) }
 
     private var totalSeconds: TimeInterval { max(0, limitedEnd.timeIntervalSince(period.start)) }
 
@@ -44,7 +47,7 @@ struct StatsScreen: View {
     /// 已过天数，用于把「每日目标」折算成周期目标
     private var elapsedDays: Double {
         guard scope != .today else { return 1 }
-        let n = LTData.iso.dateComponents([.day], from: period.start, to: LTData.startOfDay(Date())).day ?? 0
+        let n = LTData.iso.dateComponents([.day], from: period.start, to: LTData.startOfDay(now)).day ?? 0
         return Double(max(1, n + 1))
     }
 
@@ -60,7 +63,7 @@ struct StatsScreen: View {
     private var spans: [Span] {
         events.compactMap { e in
             guard let s = e.start else { return nil }
-            let end = max(s, e.end ?? Date())
+            let end = max(s, e.end ?? now)
             return Span(start: s, end: end, name: e.category?.hierarchicalName ?? "未分类", tint: e.tint)
         }
     }
@@ -69,7 +72,7 @@ struct StatsScreen: View {
 
     /// 与「已记录」同口径的分类聚合：只算落在 [周期起点, 此刻] 内的重叠秒数
     private var clippedSlices: [CategorySlice] {
-        let targets = Dictionary(uniqueKeysWithValues: slices.map { ($0.name, $0.target) })
+        let targets = Dictionary(slices.map { ($0.name, $0.target) }, uniquingKeysWith: { a, _ in a })
         var acc: [String: (tint: Color, seconds: TimeInterval)] = [:]
         for e in spans {
             let lo = max(e.start, period.start)
@@ -219,13 +222,20 @@ struct StatsScreen: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("统计")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    AIEntryButton()
-                }
-            }
             .onAppear { reload() }
             .onChange(of: scope) { _, _ in reload() }
+            // 跨天/回前台刷新：App 挂后台过夜再回来时 onAppear 不会再触发，
+            // 「今日」会一直显示昨天的口径（与时间线页跨天不刷新是同一类坑）
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { reload() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                reload()
+            }
+            // 计时中每 5 秒刷新渲染源（只在有进行中的记录时触发，避免空转重绘图表）
+            .onReceive(liveTicker) { _ in
+                if events.contains(where: { $0.end == nil }) { now = Date() }
+            }
         }
     }
 
@@ -329,7 +339,7 @@ struct StatsScreen: View {
                 Image(systemName: "chart.pie")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(.tertiary)
-                Text("这个范围还没有时间记录")
+                Text("此范围暂无时间记录")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }

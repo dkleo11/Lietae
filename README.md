@@ -1,107 +1,113 @@
-# 时迹 (LT)
+# Lietae
 
-一个在 iPhone 上把「年 → 月 → 周 → 日」四级逐层落到每天的计划 + 时间记账 App，
-同时吸收「时间日志 / aTimeLogger」那类 App 的记录方式：轻点即开始、按天回看、分类目标、覆盖率。
+Lietae 是一款 iOS 时间记录与计划管理应用。应用以「年 → 月 → 周 → 日」四级计划体系为核心，结合轻量的时间记录与统计功能，帮助用户将长期目标逐层落实到每一天，并通过记录数据回看实际执行情况。
 
-## 目录
+## 功能特性
 
-- 路径：`/Users/leo/Desktop/lt`
-- Bundle ID：`com.leo.shiji`
-- 最低版本：iOS 17.0（iPhone，竖屏）
-- 工程由 **XcodeGen** 驱动：改源码后如需新增文件，跑 `xcodegen generate`，不要手改 `.xcodeproj/project.pbxproj`
+### 时间记录
 
-## 构建与运行
+- 一键开始与结束计时，支持多项并行记录，结束时可直接选择下一条分类
+- 未记录时段自动识别，支持直接补录
+- 当日 24 小时时间块条与流水列表，实时显示记录中条目的时长
+- 记录编辑与删除，分类按两级层级选择
 
-```bash
-cd /Users/leo/Desktop/lt
-xcodegen generate                     # 仅在增删源文件后需要
-xcodebuild -project LT.xcodeproj -scheme LT \
-  -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath DerivedData build
-xcrun simctl install booted DerivedData/Build/Products/Debug-iphonesimulator/LT.app
-xcrun simctl launch booted com.leo.shiji
+### 计划体系
+
+- **年计划**：Q1–Q4 四栏总览，按月展示计划完成数与记录时长，支持年度与月度批注
+- **月计划**：月历视图、周入口、月计划与月总结批注，左右滑动切换月份
+- **周计划**：一周七天的计划要点与完成情况概览，本周统计与周总结，左右滑动切换周次
+- **日页**：日计划要点（可勾选）、06:00–23:00 时间轴（左列计划、右列实况色条）、当日各分类目标进度、晨间日志与夜晚总结
+- 时间轴行内可直接安排计划时间或补录记录
+
+### 待办
+
+- 轻量待办清单，支持截止日期
+- 循环提醒：按小时 / 天 / 周月 / 年 五种周期重复，可设置循环结束日期
+- 与系统提醒事项双向同步（可选，默认关闭）
+
+### 统计
+
+- 今日 / 本周 / 本月报告
+- 分类时长占比、每日趋势、作息分布、目标达成情况
+
+### 通知
+
+- 日计划：排定时间的条目按整点提醒，同小时合并；未排时间的条目按设定时间汇总提醒
+- 周计划 / 月计划：按可配置的提醒日与时间提醒查看
+- 待办：有时间的到点提醒；无时间的每日早晚两次汇总提醒
+
+### 数据管理
+
+- 本地 JSON 备份与恢复，支持通过「文件」App 导出导入
+- Excel 历史数据导入：兼容「时间日志」类应用导出的 xlsx 文件，合并式导入、重复执行幂等
+- iCloud 数据同步（文件中转方式）：通过用户授权的 iCloud Drive 文件夹维护全量快照，多设备间按记录时间戳三方合并；无需付费开发者账号
+- 数据安全：数据库结构不兼容时不删除原文件，自动归档后重建，历史数据始终保留
+
+### 隐私
+
+Lietae 不包含任何遥测、统计上报或第三方网络请求。所有数据默认仅存储在设备本地；系统日历同步与 iCloud 同步均为可选功能，默认关闭，开启后也仅访问用户明确授权的数据。
+
+## 系统要求
+
+- iOS 17.0 或更高版本
+- iPhone（竖屏）与 iPad（横竖屏均支持）
+
+## 安装
+
+### 通过 AltStore
+
+在 AltStore Classic 中添加以下软件源，即可安装 Lietae：
+
+```
+https://dkleo11.github.io/Lietae/source.json
 ```
 
-用 Xcode 打开 `LT.xcodeproj` 也可以直接 Run（真机需选自己的 Team）。
+应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。
 
-## iPad 适配
+### 从源码构建
 
-- `TARGETED_DEVICE_FAMILY = 1,2`，iPhone / iPad 通用；iPad 支持四个方向（iPhone 保持竖屏）。
-- 根导航按 `horizontalSizeClass` 分流（`LTApp.swift`）：
-  - **compact**（iPhone 竖屏）：底部 TabView，行为与之前完全一致；
-  - **regular**（iPad / 大屏）：`NavigationSplitView` 侧栏（五个入口常驻 `ZStack` 切换，切走再切回不丢各自的导航栈状态）。
-- 宽度容器（`Components.swift`）：`.readableContent(maxWidth:)` 在 regular 宽度把正文收窄居中；`.floatingTabCompensation(compact:regular:)` 让「为悬浮 Tab 栏预留的底部留白」在 iPad 上自动变小。
-- 页面级适配：时间线双栏（左：今日目标 + 快速开始 + 时间块条；右：流水卡片）；日页双栏（左：计划要点 + 晨间/夜晚日志；右：时间轴 + 今日时间）；年计划两列两季网格；统计/待办/设置收窄居中。所有 iPad 布局都包在 `hSize == .regular` 分支里，iPhone 上的已验收布局不受影响。
+```bash
+xcodegen generate
+xcodebuild -project LT.xcodeproj -scheme LT \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath DerivedData build
+```
 
+亦可用 Xcode 直接打开 `LT.xcodeproj` 运行（真机运行需选择自己的签名 Team）。
 
-## 信息架构
-
-共五个 Tab：
-
-| Tab | 内容 |
-| --- | --- |
-| 时间线 | 一键开始/停止记录、当日时间块、流水、未记录时段与补录 |
-| 计划 | 年计划表（Q1–Q4 × 12 月）→ 月历 + 月计划/总结 → 周计划 → 日页 |
-| 统计 | 今日/本周/本月报告、分类占比、每日趋势、作息分布、目标达成 |
-| 待办 | 轻量待办清单 |
-| 设置 | 分类管理（名称/颜色/图标/每日目标） |
-
-### 计划页的层级
-
-1. **年计划**（工具栏右上角日历按钮进入）：Q1–Q4 四栏，每栏三个月，卡片显示「计划完成数 / 记录时长」；底部全年统计与月度批注。
-2. **月计划**：7 列月历（点日期进日页，**左右滑动切换上/下月**）+ 周计划 chips（点进周页）+ 📋 月计划 + 📝 本月总结（两类批注存 `PeriodNote`，scope 分别为 `month-plan` / `month-summary`）。
-3. **周计划**：一周七天的「日计划要点 / 完成情况」概览 + 本周统计 + 本周总结；**左右滑动切换上/下周**（标题与日期范围跟随）。
-4. **日页**：`🎯 日计划要点`（可勾选完成）、`🕐 时间轴`（06:00–23:00 每小时一行，左计划右实况色条，行尾 `+` 可排计划或补录）、`今日时间`（分类目标进度 + 合计 + 未记录）、`晨间日志 / 夜晚总结`。
-
-## 数据模型（Core Data，代码建模）
-
-`LTModel.shared` 在 `Persistence.swift` 里用 `NSManagedObjectModel` 手写六张表：
-
-- `TimeCategory`：name / tintHex / symbol / isArchived / sortIndex / **dailyTarget**（秒，0 = 不设目标）
-- `TimeEvent`：start / end（nil 表示进行中）/ note / category；`duration = max(0, end - start)`
-- `PlanItem`：date / text / isDone / **hour**（6…23，-1 = 未排时段）
-- `TodoItem`、`DailyNote`（morning / evening，按日一条）、`PeriodNote`（anchorDate + scope，周/月批注）
-
-首次启动只写入 9 个默认分类及其每日目标（睡眠 8h、工作 8h、学习 2h、运动 1h…），不写任何示例记录。
-
-### 数据安全
-
-如果旧库的结构与当前模型不兼容导致加载失败，不删除文件，而是把它改名归档为
-`LT.sqlite.broken-<时间戳>` 后重建新库，旧数据始终留在沙盒里可人工找回。
-
-## 关键实现点
-
-- **一键记录**：开始计时把 `end` 置 nil，界面上是「进行中」卡片；支持同时进行多项，结束任一项时只写自己的 `end`。
-- **未记录时段**：当日 0 点（或首条记录起点）到「现在」之间的空档按段列出，可直接补录。
-- **目标进度**：`CategorySlice` 由 `LTData.aggregate(events)` 聚合出「名称 / 色 / 秒数 / 目标 / 是否达标」，`TargetRow` + `TargetBar` 统一渲染。
-- **计划与实况对照**：`PlanItem.hour` 决定它落在时间轴哪一行，`HourAxisRow` 用 `GeometryReader` 把当小时内的 `TimeEvent` 按占比画成色条，一眼看出「计划 vs 实际」。
-- **批注作用域**：`PeriodNote.scope` 用 `<粒度>-<类型>` 字符串（`week-plan` / `week-summary` / `month-plan` / `month-summary`），`LTData.findPeriodNote` 按「日锚点 + scope」唯一检索。
-
-## 目录结构
+## 源码结构
 
 ```
 LT/
-  LTApp.swift          入口 + 五个 Tab（记住上次所在 Tab）
-  Persistence.swift    Core Data 模型、种子数据、LTData 查询/聚合工具、CategorySlice
-  Components.swift     Fmt / Haptics / DayBlockBar / SectionCard / CompletionCircle / TargetBar / TargetRow
-  TimelineScreen.swift 时间线：进行中、快速开始、当日时间块、流水、未记录、今日目标
-  EventEditor.swift    记录的新增与编辑
-  PlanScreen.swift     计划 Tab 根：PlanScreen + MonthBoard（月历 / 周 chips / 月批注）
-  PlanYearView.swift   年计划表（Q1–Q4 四栏）
-  PlanWeekView.swift   周计划
-  PlanDayView.swift    日页：计划要点 / 每小时时间轴 / 每日目标 / 晨间与夜晚日志
-  StatsScreen.swift    统计报告
-  TodoScreen.swift     待办
-  SettingsScreen.swift 分类管理与每日目标
+  LTApp.swift                    入口与页面框架
+  Persistence.swift              Core Data 模型与数据访问
+  CloudSync.swift                iCloud 文件中转同步
+  EventKitSync.swift             系统日历与提醒事项同步
+  Notifications.swift            本地通知排程
+  ExcelImport.swift              Excel 历史数据导入
+  DataTransfer.swift             备份与恢复
+  TimelineScreen.swift           时间线
+  EventEditor.swift              记录编辑
+  PlanScreen.swift               计划页框架与月历
+  PlanYearView.swift             年计划
+  PlanWeekView.swift             周计划
+  PlanDayView.swift              日页
+  StatsScreen.swift              统计
+  TodoScreen.swift               待办
+  SettingsScreen.swift           设置
+  NotificationSettingsScreen.swift 通知设置
+  Components.swift              通用组件与格式化工具
 ```
 
-## 系统同步（默认关闭）
+工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 驱动：增删源文件后执行 `xcodegen generate` 重新生成工程，不要手工编辑 `LT.xcodeproj/project.pbxproj`。
 
-设置页有「系统同步」分区：授权后，系统提醒事项可导入为待办、日历日程可导入为时间记录；App 的时间记录也会导出到专用日历「Lietae」。
+## 技术要点
 
-**默认不自动同步**（`ek.autoSync` 缺省 `false`）：只有点「立即同步」才跑一次；想要实时跟进，再手动打开「前台自动同步」。关着的时候，App 启动、回前台都不会去读系统库 —— 授权之后首屏不再因此卡顿。
+- 数据层基于 Core Data（代码建模），包含时间分类、时间记录、计划条目、待办、每日笔记、周期批注六类实体
+- 首次启动仅写入 9 个默认分类及默认每日目标，不写入示例记录
+- iPad 适配采用 `NavigationSplitView` 侧栏布局，与 iPhone 的 TabView 布局按 `horizontalSizeClass` 分流
+- 界面基于 SwiftUI，最低部署目标 iOS 17.0
 
-## 尚未实现（有意留白）
+## 许可证
 
-- 桌面小组件、iCloud 多设备同步 —— 超出本轮范围，架构上不影响后补。
-- 通知提醒、App 图标自定义。
+本项目以 [MIT License](LICENSE) 开源。

@@ -3,12 +3,24 @@ import SwiftUI
 
 // MARK: - 实体类
 
-@objc(TimeCategory) final class TimeCategory: NSManagedObject {}
-@objc(TimeEvent) final class TimeEvent: NSManagedObject {}
-@objc(PlanItem) final class PlanItem: NSManagedObject {}
-@objc(TodoItem) final class TodoItem: NSManagedObject {}
-@objc(DailyNote) final class DailyNote: NSManagedObject {}
-@objc(PeriodNote) final class PeriodNote: NSManagedObject {}
+@objc(TimeCategory) final class TimeCategory: NSManagedObject {
+    override func willSave() { stampSyncUpdatedAt() }
+}
+@objc(TimeEvent) final class TimeEvent: NSManagedObject {
+    override func willSave() { stampSyncUpdatedAt() }
+}
+@objc(PlanItem) final class PlanItem: NSManagedObject {
+    override func willSave() { stampSyncUpdatedAt() }
+}
+@objc(TodoItem) final class TodoItem: NSManagedObject {
+    override func willSave() { stampSyncUpdatedAt() }
+}
+@objc(DailyNote) final class DailyNote: NSManagedObject {
+    override func willSave() { stampSyncUpdatedAt() }
+}
+@objc(PeriodNote) final class PeriodNote: NSManagedObject {
+    override func willSave() { stampSyncUpdatedAt() }
+}
 
 extension TimeCategory: Identifiable {}
 extension TimeEvent: Identifiable {}
@@ -17,10 +29,36 @@ extension TodoItem: Identifiable {}
 extension DailyNote: Identifiable {}
 extension PeriodNote: Identifiable {}
 
+extension NSManagedObject {
+    /// 云同步打戳：对象被保存（新增或属性变化）时更新 updatedAt，LWW 合并用它判新旧。
+    /// - 用 primitive 读写避免触发变更通知死循环；刚打过戳（第二次 willSave 轮次）就跳过；
+    /// - 合并远端数据 / 导入备份时，CloudSync 会往 context.userInfo 放 bypass 标志，
+    ///   此时跳过打戳、保留远端/备份自带的时间戳（否则本机时间恒新，远端修改永远判负）。
+    func stampSyncUpdatedAt() {
+        guard !isDeleted else { return }
+        if let ctx = managedObjectContext,
+           ctx.userInfo[CloudSync.stampBypassUserInfoKey] != nil { return }
+        let now = Date()
+        if let old = primitiveValue(forKey: "updatedAt") as? Date {
+            // 与旧值几乎相同（刚打过）→ 跳过；时钟回拨（old 在未来）→ 也重打，
+            // 但取 max(now, old+ε) 保单调：时间戳永不倒退（冻结在未来会毒化整条 LWW 链），
+            // 回拨窗口内每次编辑至少前进 1ms，编辑先后关系仍正确
+            let delta = now.timeIntervalSince(old)
+            guard delta > 0.001 || delta < -0.001 else { return }
+            let stamp = max(now, old.addingTimeInterval(0.001))
+            setPrimitiveValue(stamp, forKey: "updatedAt")
+            return
+        }
+        setPrimitiveValue(now, forKey: "updatedAt")
+    }
+}
+
 // MARK: - 属性
 
 extension TimeCategory {
     @NSManaged var id: UUID?
+    /// 最后修改时刻（云同步 LWW 判新）；旧库轻量迁移补列后为 nil，首次保存时补戳
+    @NSManaged var updatedAt: Date?
     @NSManaged var name: String
     @NSManaged var colorHex: String
     @NSManaged var icon: String
@@ -66,6 +104,7 @@ extension TimeCategory {
 
 extension TimeEvent {
     @NSManaged var id: UUID?
+    @NSManaged var updatedAt: Date?
     @NSManaged var note: String
     @NSManaged var start: Date?
     @NSManaged var end: Date?
@@ -89,6 +128,7 @@ extension TimeEvent {
 
 extension PlanItem {
     @NSManaged var id: UUID?
+    @NSManaged var updatedAt: Date?
     @NSManaged var date: Date?
     @NSManaged var text: String
     @NSManaged var isDone: Bool
@@ -108,6 +148,7 @@ extension PlanItem {
 
 extension TodoItem {
     @NSManaged var id: UUID?
+    @NSManaged var updatedAt: Date?
     @NSManaged var title: String
     @NSManaged var isDone: Bool
     @NSManaged var createdAt: Date?
@@ -144,10 +185,15 @@ extension TodoItem {
         let n = parts.count > 1 ? (Int(parts[1]) ?? 1) : 1
         switch kind {
         case "hour":
-            // 从上次完成往回看 N 小时（与 nextDueDate 的 N 对齐，之前固定 -1h 是错的）
-            return cal.date(byAdding: .hour, value: -n, to: last)! > Date()
+            // 本轮已勾 = 最近 N 小时内勾过（与 nextDueDate 的 N 对齐，之前固定 -1h 是错的）。
+            // 判据是 last > now − N小时，等价于 last + N小时 > now；原式误写成
+            // last − N小时 > now（对任何过去的完成恒 false，每小时待办勾完永远显示未勾——已修正，勿改回）。
+            // date(byAdding:) 对 Date 理论上不返回 nil，兜底 last 时结果为 false（安全方向）
+            return (cal.date(byAdding: .hour, value: n, to: last) ?? last) > Date()
         case "week":
-            return cal.isDate(last, equalTo: Date(), toGranularity: .weekOfYear)
+            // 周界与全 App 统一用 ISO 周一开头：Calendar.current 在 zh_CN 下周日开头，
+            // 周日勾的「每周」待办会一路算「本周已勾」到下周六，与周统计的切周点错位
+            return LTData.iso.isDate(last, equalTo: Date(), toGranularity: .weekOfYear)
         case "month":
             return cal.isDate(last, equalTo: Date(), toGranularity: .month)
         case "year":
@@ -203,9 +249,15 @@ extension TodoItem {
         return due <= Date()
     }
 
-    /// 勾选切换：一次性待办翻转 isDone；循环待办记本轮完成日（再点撤销）
+    /// 勾选切换：一次性待办翻转 isDone 并记变更时刻；循环待办记本轮完成日（再点撤销）。
+    /// 一次性待办的 lastDoneDate 从此充当「最后状态变更时刻」：EventKit 双向同步靠它和
+    /// 上次同步时刻比较，判断本地勾选与系统勾选谁更新（勾与取消都要记，否则取消无法判新旧）
     func toggleDone() {
-        if repeatRule == nil { isDone.toggle(); return }
+        if repeatRule == nil {
+            isDone.toggle()
+            lastDoneDate = Date()
+            return
+        }
         if doneThisRound {
             lastDoneDate = nil // 撤销本轮完成
         } else {
@@ -229,6 +281,7 @@ extension TodoItem {
 
 extension DailyNote {
     @NSManaged var id: UUID?
+    @NSManaged var updatedAt: Date?
     @NSManaged var date: Date?
     @NSManaged var morning: String
     @NSManaged var evening: String
@@ -245,6 +298,7 @@ extension DailyNote {
 
 extension PeriodNote {
     @NSManaged var id: UUID?
+    @NSManaged var updatedAt: Date?
     @NSManaged var anchorDate: Date?
     @NSManaged var scope: String
     @NSManaged var text: String
@@ -279,6 +333,8 @@ enum LTModel {
         category.managedObjectClassName = "TimeCategory"
         category.properties = [
             attr("id", .UUIDAttributeType, optional: true),
+            // 云同步 LWW 判新的最后修改时刻；可选属性，旧库轻量迁移自动补列
+            attr("updatedAt", .dateAttributeType, optional: true),
             attr("name", .stringAttributeType, defaultValue: ""),
             attr("colorHex", .stringAttributeType, defaultValue: "#8E8E93"),
             attr("icon", .stringAttributeType, defaultValue: "circle"),
@@ -292,6 +348,7 @@ enum LTModel {
         event.managedObjectClassName = "TimeEvent"
         event.properties = [
             attr("id", .UUIDAttributeType, optional: true),
+            attr("updatedAt", .dateAttributeType, optional: true),
             attr("note", .stringAttributeType, defaultValue: ""),
             attr("start", .dateAttributeType, optional: true),
             attr("end", .dateAttributeType, optional: true),
@@ -302,6 +359,7 @@ enum LTModel {
         plan.managedObjectClassName = "PlanItem"
         plan.properties = [
             attr("id", .UUIDAttributeType, optional: true),
+            attr("updatedAt", .dateAttributeType, optional: true),
             attr("date", .dateAttributeType, optional: true),
             attr("text", .stringAttributeType, defaultValue: ""),
             attr("isDone", .booleanAttributeType, defaultValue: false),
@@ -313,6 +371,7 @@ enum LTModel {
         todo.managedObjectClassName = "TodoItem"
         todo.properties = [
             attr("id", .UUIDAttributeType, optional: true),
+            attr("updatedAt", .dateAttributeType, optional: true),
             attr("title", .stringAttributeType, defaultValue: ""),
             attr("isDone", .booleanAttributeType, defaultValue: false),
             attr("createdAt", .dateAttributeType, optional: true),
@@ -328,6 +387,7 @@ enum LTModel {
         daily.managedObjectClassName = "DailyNote"
         daily.properties = [
             attr("id", .UUIDAttributeType, optional: true),
+            attr("updatedAt", .dateAttributeType, optional: true),
             attr("date", .dateAttributeType, optional: true),
             attr("morning", .stringAttributeType, defaultValue: ""),
             attr("evening", .stringAttributeType, defaultValue: ""),
@@ -338,6 +398,7 @@ enum LTModel {
         period.managedObjectClassName = "PeriodNote"
         period.properties = [
             attr("id", .UUIDAttributeType, optional: true),
+            attr("updatedAt", .dateAttributeType, optional: true),
             attr("anchorDate", .dateAttributeType, optional: true),
             attr("scope", .stringAttributeType, defaultValue: "week"),
             attr("text", .stringAttributeType, defaultValue: ""),
@@ -442,7 +503,13 @@ final class PersistenceController {
             let src = URL(fileURLWithPath: url.path + suffix)
             guard FileManager.default.fileExists(atPath: src.path) else { continue }
             let dst = URL(fileURLWithPath: url.path + ".broken-\(stamp)" + suffix)
-            try? FileManager.default.moveItem(at: src, to: dst)
+            do {
+                try FileManager.default.moveItem(at: src, to: dst)
+            } catch {
+                // 搬不动（常见于文件句柄还开着）：必须留日志——残留的 WAL 会在重建的新库上
+                // 重放、把新库再次弄坏，这正是无诊断空库的主要来源
+                NSLog("LT 归档坏库文件失败 \(src.lastPathComponent)：\(error)")
+            }
         }
     }
 
@@ -451,6 +518,10 @@ final class PersistenceController {
         let req = NSFetchRequest<NSFetchRequestResult>(entityName: "TimeCategory")
         let count = (try? context.count(for: req)) ?? 0
         if count == 0 {
+            // 只在「从未播种过」的全新库上插内置分类：否则导入一份分类为空的备份后，
+            // 每次启动 count==0 都会把用户刚清空的库重新填满 9 个预设
+            // （didSeedDefaults 与 didApplyDefaultTargets 同为一次性 UserDefaults 标志）
+            guard !UserDefaults.standard.bool(forKey: Self.didSeedDefaultsKey) else { return }
             // (名称, 图标, 颜色, 每日目标分钟)
             let presets: [(String, String, String, Int)] = [
                 ("睡眠", "bed.double.fill", "#5856D6", 480),
@@ -472,6 +543,7 @@ final class PersistenceController {
                 c.dailyTarget = Int32(preset.3 * 60)
             }
             try? context.save()
+            UserDefaults.standard.set(true, forKey: Self.didSeedDefaultsKey)
             UserDefaults.standard.set(true, forKey: Self.didApplyTargetsKey)
             return
         }
@@ -494,6 +566,7 @@ final class PersistenceController {
     }
 
     private static let didApplyTargetsKey = "didApplyDefaultTargets"
+    private static let didSeedDefaultsKey = "didSeedDefaults"
 }
 
 // MARK: - 数据辅助
@@ -511,7 +584,23 @@ struct CategorySlice: Identifiable {
 }
 
 enum LTData {
-    static var iso: Calendar { Calendar(identifier: .iso8601) }
+    /// 缓存 ISO 日历：`Calendar(identifier:)` 每次新建都有创建开销，而这个属性是全 App 热路径
+    /// （isSameDay / startOfDay / addDays 每次渲染会被调几十上百次）。
+    /// 系统时区变化（出行）时重建，日期边界仍按当前时区算；加锁防后台线程读到半更新状态。
+    private static let isoLock = NSLock()
+    private static var isoCache: (tz: String, cal: Calendar)?
+    static var iso: Calendar {
+        let tz = TimeZone.current.identifier
+        isoLock.lock()
+        if let cached = isoCache, cached.tz == tz {
+            isoLock.unlock()
+            return cached.cal
+        }
+        let cal = Calendar(identifier: .iso8601)
+        isoCache = (tz, cal)
+        isoLock.unlock()
+        return cal
+    }
 
     static func startOfDay(_ d: Date) -> Date { iso.startOfDay(for: d) }
 
@@ -571,18 +660,12 @@ enum LTData {
         return (try? context.fetch(req)) ?? []
     }
 
-    static func fetchEvents(on day: Date, in context: NSManagedObjectContext) -> [TimeEvent] {
-        let dayStart = startOfDay(day)
-        let next = addDays(dayStart, 1)
-        let req = NSFetchRequest<TimeEvent>(entityName: "TimeEvent")
-        req.predicate = NSPredicate(format: "start >= %@ AND start < %@", dayStart as NSDate, next as NSDate)
-        req.sortDescriptors = [NSSortDescriptor(key: "start", ascending: true)]
-        return (try? context.fetch(req)) ?? []
-    }
-
     static func fetchEvents(from: Date, to: Date, in context: NSManagedObjectContext) -> [TimeEvent] {
         let req = NSFetchRequest<TimeEvent>(entityName: "TimeEvent")
-        req.predicate = NSPredicate(format: "start >= %@ AND start < %@", from as NSDate, to as NSDate)
+        // 交集口径：与区间有重叠就取（start < to 且未在 from 前结束）。
+        // 只按 start 过滤会把跨零点事件（23:00→07:00 睡眠）的后半段从次日统计里丢掉，
+        // 与「日视图按交集取」的既定口径矛盾。所有调用方（统计页/年视图）都有裁剪逻辑，安全。
+        req.predicate = NSPredicate(format: "start < %@ AND (end == nil OR end >= %@)", to as NSDate, from as NSDate)
         req.sortDescriptors = [NSSortDescriptor(key: "start", ascending: true)]
         return (try? context.fetch(req)) ?? []
     }
@@ -672,6 +755,12 @@ enum LTData {
     }
 
     /// 按分类汇总时长（长 → 短）；子分类按「父·子」名显示
+    ///
+    /// ⚠️ 契约：本函数按**整条记录时长**累加（e.duration），不做区间裁剪。
+    /// 传入「交集 fetch」（fetchEvents(from:to:)）结果时，跨零点/跨周期事件会把
+    /// 窗口外的部分整条计入——需要按窗口截断的场景请用 aggregateDay（日）或像
+    /// StatsScreen.clippedSlices 那样在调用方自行裁剪。新调用方禁止拿它喂交集 fetch
+    /// 的结果来显示时长数字。
     static func aggregate(_ events: [TimeEvent]) -> [CategorySlice] {
         var dict: [String: CategorySlice] = [:]
         for e in events {
@@ -725,7 +814,11 @@ enum LTData {
     static func ensureDailyNote(on day: Date, in context: NSManagedObjectContext) -> DailyNote {
         let d = startOfDay(day)
         let req = NSFetchRequest<DailyNote>(entityName: "DailyNote")
-        req.predicate = NSPredicate(format: "date == %@", d as NSDate)
+        // 区间匹配而非 ==startOfDay：云同步按 date 原值入库（另一台设备时区/非零点写入），
+        // == 精确匹配查不到会再建一条，同一天出现两条永不合并的笔记。读方吸收原值差异。
+        // updatedAt 降序：同日多条时优先最近同步过来的那条。
+        req.predicate = NSPredicate(format: "date >= %@ AND date < %@", d as NSDate, addDays(d, 1) as NSDate)
+        req.sortDescriptors = [NSSortDescriptor(key: "updatedAt", ascending: false)]
         req.fetchLimit = 1
         if let n = (try? context.fetch(req))?.first { return n }
         let n = DailyNote(context: context)
@@ -751,7 +844,9 @@ enum LTData {
     static func findPeriodNote(anchor: Date, scope: String, in context: NSManagedObjectContext) -> PeriodNote? {
         let a = startOfDay(anchor)
         let req = NSFetchRequest<PeriodNote>(entityName: "PeriodNote")
-        req.predicate = NSPredicate(format: "anchorDate == %@ AND scope == %@", a as NSDate, scope)
+        // 同 ensureDailyNote：区间匹配吸收云同步入库的 anchorDate 原值差异，避免同锚点双记录
+        req.predicate = NSPredicate(format: "anchorDate >= %@ AND anchorDate < %@ AND scope == %@", a as NSDate, addDays(a, 1) as NSDate, scope)
+        req.sortDescriptors = [NSSortDescriptor(key: "updatedAt", ascending: false)]
         req.fetchLimit = 1
         return (try? context.fetch(req))?.first
     }

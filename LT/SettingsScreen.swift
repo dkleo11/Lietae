@@ -16,19 +16,9 @@ struct SettingsScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hapticsEnabled") private var hapticsEnabled = true
     @AppStorage("themeMode") private var themeMode = "system"
-    @FetchRequest(sortDescriptors: [
-        NSSortDescriptor(key: "order", ascending: true),
-        NSSortDescriptor(key: "name", ascending: true),
-    ])
-    private var categories: FetchedResults<TimeCategory>
 
     @State private var eventCount = 0
     @State private var planCount = 0
-
-    /// 顶级分类（按 order 排）；子分类通过 sortedChildren 跟随父级显示
-    private var topLevelCategories: [TimeCategory] {
-        categories.filter { !$0.isSubcategory }
-    }
 
     var body: some View {
         NavigationStack {
@@ -41,35 +31,35 @@ struct SettingsScreen: View {
                     }
                     .pickerStyle(.segmented)
                 } header: {
-                    Label("外观", systemImage: "circle.lefthalf.filled")
+                    Text("外观")
+                }
+
+                // 分类列表收进二级页（CategoryManagementScreen），根页只留入口
+                Section {
+                    NavigationLink {
+                        CategoryManagementScreen()
+                    } label: {
+                        // 行内不放装饰性图标（分组头已有图标）；文字统一主色，避免链接蓝与黑混排
+                        Text("分类管理")
+                            .foregroundStyle(.primary)
+                    }
+                } header: {
+                    Text("分类")
+                } footer: {
+                    Text("管理时间记录的分类：名称、颜色图标、每日目标与归档")
                 }
 
                 Section {
-                    ForEach(topLevelCategories) { top in
-                        NavigationLink {
-                            CategoryEditor(category: top)
-                        } label: {
-                            CategoryListRow(category: top)
-                        }
-                        ForEach(top.sortedChildren, id: \.objectID) { child in
-                            NavigationLink {
-                                CategoryEditor(category: child)
-                            } label: {
-                                CategoryListRow(category: child, isSubcategory: true)
-                            }
-                        }
-                    }
-
                     NavigationLink {
-                        CategoryEditor(category: nil)
+                        NotificationSettingsScreen()
                     } label: {
-                        Label("新增分类", systemImage: "plus.circle.fill")
-                            .foregroundStyle(Color.accentColor)
+                        Text("通知")
+                            .foregroundStyle(.primary)
                     }
                 } header: {
-                    Label("分类管理", systemImage: "paintpalette")
+                    Text("通知")
                 } footer: {
-                    Text("归档的分类不再出现在快速开始里，历史记录和统计保留")
+                    Text("日计划按时间段提醒；周 / 月计划在周期开头提醒；提醒事项按时间或早晚提醒")
                 }
 
                 // SystemSyncSection 自带 Section/header/footer，外层不要再包一层
@@ -81,15 +71,23 @@ struct SettingsScreen: View {
                             if on { Haptics.light() }
                         }
                 } header: {
-                    Label("反馈", systemImage: "hand.tap")
+                    Text("反馈")
                 }
 
                 Section {
                     NavigationLink {
+                        CloudSyncScreen()
+                    } label: {
+                        Text("iCloud数据同步")
+                            .foregroundStyle(.primary)
+                    }
+
+                    NavigationLink {
                         DataManagementScreen()
                     } label: {
                         HStack(spacing: 8) {
-                            Label("数据管理", systemImage: "externaldrive")
+                            Text("数据管理")
+                                .foregroundStyle(.primary)
                             Spacer(minLength: 8)
                             Text("\(eventCount) 条记录 · \(planCount) 项计划")
                                 .font(.caption.monospacedDigit())
@@ -98,7 +96,30 @@ struct SettingsScreen: View {
                         }
                     }
                 } header: {
-                    Label("数据", systemImage: "internaldrive")
+                    Text("数据")
+                }
+
+                Section {
+                    NavigationLink {
+                        AppIconScreen()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image("AppIconPreview")
+                                .resizable()
+                                .frame(width: 29, height: 29)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                            Text("应用图标")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("默认")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("个性化")
+                } footer: {
+                    Text("选择应用在主屏幕上显示的图标。")
                 }
 
                 Section {
@@ -113,10 +134,11 @@ struct SettingsScreen: View {
                     NavigationLink {
                         AboutScreen()
                     } label: {
-                        Label("软件介绍", systemImage: "text.book.closed")
+                        Text("软件介绍")
+                            .foregroundStyle(.primary)
                     }
                 } header: {
-                    Label("关于", systemImage: "info.circle")
+                    Text("关于")
                 }
             }
             // iPad：收窄到可读宽度居中；iPhone 原样
@@ -125,11 +147,6 @@ struct SettingsScreen: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    AIEntryButton()
-                }
-            }
             .onAppear { refreshCounts() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { refreshCounts() }
@@ -148,6 +165,57 @@ struct SettingsScreen: View {
         eventCount = (try? context.count(for: eventReq)) ?? 0
         let planReq = NSFetchRequest<NSFetchRequestResult>(entityName: "PlanItem")
         planCount = (try? context.count(for: planReq)) ?? 0
+    }
+}
+
+// MARK: - 分类管理（二级页）
+
+/// 分类列表从设置根页收进来：根页只留一个入口，列表 / 新增分类都在这里
+struct CategoryManagementScreen: View {
+    @FetchRequest(sortDescriptors: [
+        NSSortDescriptor(key: "order", ascending: true),
+        NSSortDescriptor(key: "name", ascending: true),
+    ])
+    private var categories: FetchedResults<TimeCategory>
+
+    /// 顶级分类（按 order 排）；子分类通过 sortedChildren 跟随父级显示
+    private var topLevelCategories: [TimeCategory] {
+        categories.filter { !$0.isSubcategory }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(topLevelCategories) { top in
+                    NavigationLink {
+                        CategoryEditor(category: top)
+                    } label: {
+                        CategoryListRow(category: top)
+                    }
+                    ForEach(top.sortedChildren, id: \.objectID) { child in
+                        NavigationLink {
+                            CategoryEditor(category: child)
+                        } label: {
+                            CategoryListRow(category: child, isSubcategory: true)
+                        }
+                    }
+                }
+
+                NavigationLink {
+                    CategoryEditor(category: nil)
+                } label: {
+                    Label("新增分类", systemImage: "plus.circle.fill")
+                        .foregroundStyle(Color.accentColor)
+                }
+            } footer: {
+                Text("管理时间记录的分类：名称、颜色图标、每日目标与归档")
+            }
+        }
+        .readableContent(maxWidth: 640)
+        .floatingTabCompensation(0, regular: 24)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("分类管理")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -362,7 +430,7 @@ struct CategoryEditor: View {
                             .foregroundStyle(.red)
                     }
                     .confirmationDialog(
-                        "删除后历史记录会保留并显示为「未分类」，确定删除？",
+                        "删除后历史记录会保留并显示为「未分类」，确认删除？",
                         isPresented: $confirmDelete,
                         titleVisibility: .visible
                     ) {
@@ -418,8 +486,10 @@ struct CategoryEditor: View {
         target.dailyTarget = hasTarget
             ? Int32(targetHours * 3600 + targetMinutes * 60)
             : 0
-        // 父分类：仅两级，已有子分类的分类不允许改父级
-        if !target.isSubcategory || isNew {
+        // 父分类：仅两级。能否改父级要与 UI 的锁一致——自身没有子分类即可改
+        // （含子分类换父级 / 升顶级。原来的 `!target.isSubcategory || isNew` 会把「编辑已存在
+        // 子分类」时的父级选择整个跳过：UI 里选了新父级，保存时静默不生效）
+        if (target.children?.count ?? 0) == 0 {
             if let pid = parentID, let parent = topLevelCategories.first(where: { $0.id == pid }) {
                 target.parent = parent
             } else {
@@ -567,7 +637,7 @@ struct DataManagementScreen: View {
             Section {
                 Button {
                     if eventCount == 0 {
-                        showToast("当前没有时间记录")
+                        showToast("暂无时间记录")
                     } else {
                         confirmClearEvents = true
                     }
@@ -592,7 +662,7 @@ struct DataManagementScreen: View {
 
                 Button {
                     if planCount == 0 {
-                        showToast("当前没有计划")
+                        showToast("暂无计划")
                     } else {
                         confirmClearPlans = true
                     }
@@ -617,7 +687,7 @@ struct DataManagementScreen: View {
 
                 Button {
                     if defaultTargetCount == 0 {
-                        showToast("没有找到内置分类，未改动目标")
+                        showToast("未找到内置分类，目标未改动")
                     } else {
                         confirmResetTargets = true
                     }
@@ -644,8 +714,10 @@ struct DataManagementScreen: View {
             } header: {
                 Label("数据", systemImage: "internaldrive")
             } footer: {
-                Text("清空后本机数据库立即更新，删掉的内容无法通过撤销找回")
+                Text("清空后立即更新本机数据库，删除的内容无法找回")
             }
+
+            ExcelImportControls()
 
             DataTransferControls()
         }
@@ -689,32 +761,27 @@ struct DataManagementScreen: View {
             .count
     }
 
-    /// 批量删除后 context 里的托管对象已失效，reset 再重新取数
-    private func resetContextAndRefresh() {
-        context.reset()
-        refreshCounts()
-    }
-
     private func clearEvents() {
-        let req = NSFetchRequest<NSFetchRequestResult>(entityName: "TimeEvent")
-        let del = NSBatchDeleteRequest(fetchRequest: req)
-        del.resultType = .resultTypeCount
-        _ = try? context.execute(del)
+        // 走 context 删除而非 NSBatchDeleteRequest（批量直删绕过 context：不触发
+        // DidSave/ObjectsDidChange，云同步记不了删除墓碑、也不会安排推送，云端一拉全量复活）
+        let fetched = (try? context.fetch(NSFetchRequest<TimeEvent>(entityName: "TimeEvent"))) ?? []
+        for e in fetched { context.delete(e) }
+        try? context.save()
         // 记录全清后事件映射全部失效，留着下次同步会误判「已导出过」
         EventKitSync.shared.clearEventMappings()
         // 系统日历「Lietae」里 App 导出的旧事件也一并清掉，否则留下孤儿事件
         Task { _ = await EventKitSync.shared.purgeAppCalendarEvents() }
-        resetContextAndRefresh()
+        refreshCounts()
         Haptics.success()
         showToast("已清空全部时间记录")
     }
 
     private func clearPlans() {
-        let req = NSFetchRequest<NSFetchRequestResult>(entityName: "PlanItem")
-        let del = NSBatchDeleteRequest(fetchRequest: req)
-        del.resultType = .resultTypeCount
-        _ = try? context.execute(del)
-        resetContextAndRefresh()
+        // 同 clearEvents：context 删除循环（墓碑 + 推送调度），批量直删会让云端复活
+        let fetched = (try? context.fetch(NSFetchRequest<PlanItem>(entityName: "PlanItem"))) ?? []
+        for p in fetched { context.delete(p) }
+        try? context.save()
+        refreshCounts()
         Haptics.success()
         showToast("已清空全部计划")
     }
@@ -759,8 +826,6 @@ struct AboutScreen: View {
                 aboutRow("日", "calendar.day.timeline.left", "计划要点 + 每小时时间轴 + 每日总结")
             } header: {
                 Label("计划层级", systemImage: "square.stack.3d.up")
-            } footer: {
-                Text("年计划铺开全年，再逐层细化到每一年、每一月和每一天；每一层都能看到完成情况")
             }
 
             Section {
@@ -790,5 +855,121 @@ struct AboutScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 2)
+    }
+}
+
+// MARK: - 应用图标（二级页，预留将来更换图标）
+
+/// 可选图标清单：新增备选图标时，
+/// 1. 把 PNG 放进 Assets.xcassets 的独立 imageset（用于预览）+ bundle 根（用于切换）；
+/// 2. 在 project.yml 的 info.properties 里声明 CFBundleIcons.CFBundleAlternateIcons；
+/// 3. 在这里追加一个 AppIconOption，设置页即可选用。
+struct AppIconOption: Identifiable {
+    let id: String          // setAlternateIconName 用；nil 表示恢复默认
+    let name: String        // 显示名
+    let previewImage: String // 资产目录里的预览图名
+
+    static let `default` = AppIconOption(id: "", name: "默认", previewImage: "AppIconPreview")
+
+    /// 目前只有默认图标；后续版本在这里追加备选项。
+    static let all: [AppIconOption] = [.default]
+}
+
+struct AppIconScreen: View {
+    /// 当前选中的图标（空字符串 = 默认）。切换备选图标成功后写回。
+    @AppStorage("appIconChoice") private var appIconChoice = ""
+    @State private var showChangedToast = false
+    @State private var toastText: String?
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(AppIconOption.all) { option in
+                    iconRow(option)
+                }
+            } footer: {
+                Text("更多图标将在后续版本提供，届时可在此选择更换。")
+            }
+        }
+        .readableContent(maxWidth: 640)
+        .floatingTabCompensation(0, regular: 24)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("应用图标")
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .bottom) {
+            if showChangedToast {
+                toastText.map { toast(text: $0) }
+            }
+        }
+    }
+
+    private func iconRow(_ option: AppIconOption) -> some View {
+        Button {
+            select(option)
+        } label: {
+            HStack(spacing: 12) {
+                Image(option.previewImage)
+                    .resizable()
+                    .frame(width: 60, height: 60)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        // 选中态：accent 描边（非通用交互色则用系统蓝）
+                        RoundedRectangle(cornerRadius: 14)
+                            .strokeBorder(
+                                appIconChoice == option.id ? Color.accentColor : .clear,
+                                lineWidth: 3
+                            )
+                    )
+                Text(option.name)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if appIconChoice == option.id {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 预留的切换入口：备选图标就位后走 UIApplication.setAlternateIconName；
+    /// 当前只有默认图标，直接记录选择即可。
+    private func select(_ option: AppIconOption) {
+        guard appIconChoice != option.id else { return }
+        let iconName: String? = option.id.isEmpty ? nil : option.id
+        DispatchQueue.main.async {
+            UIApplication.shared.setAlternateIconName(iconName) { error in
+                DispatchQueue.main.async {
+                    if error == nil {
+                        appIconChoice = option.id
+                        showToast(option.name)
+                    }
+                }
+            }
+        }
+    }
+
+    private func toast(text: String) -> some View {
+        Text("已切换为「\(text)」")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Capsule().fill(.black.opacity(0.75)))
+            .padding(.bottom, 24)
+            .transition(.opacity)
+    }
+
+    private func showToast(_ name: String) {
+        toastText = name
+        withAnimation(.easeIn(duration: 0.15)) { showChangedToast = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            withAnimation(.easeOut(duration: 0.3)) {
+                showChangedToast = false
+                toastText = nil
+            }
+        }
     }
 }

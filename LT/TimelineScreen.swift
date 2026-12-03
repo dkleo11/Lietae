@@ -21,6 +21,10 @@ struct TimelineScreen: View {
     private var allPlans: FetchedResults<PlanItem>
 
     @State private var day = LTData.startOfDay(Date())
+    /// 日分页锚点：初始「今天」，页索引 = 相对锚点的天偏移（±728 天，与周条 ±104 周对齐）
+    private let anchorDay = LTData.startOfDay(Date())
+    /// 当前日页索引（相对锚点的天偏移），由 .scrollPosition 双向绑定
+    @State private var dayScrollIndex: Int?
     /// 周视图：当前展示的周（周一 0 点）；横向分页滑动 / 箭头切换
     @State private var weekStart = LTData.monday(of: Date())
     /// 上一次已知的「今天」：用来判断跨天（App 挂后台过夜后回前台，day 还停在昨天）
@@ -32,12 +36,16 @@ struct TimelineScreen: View {
     @State private var ascending = true
     /// 结束计时后强制重算 body：@FetchRequest 不会因属性原地修改（end: nil → Date）刷新视图
     @State private var runningTick = 0
+    /// 时间敏感内容（当日待办的到期态、当前时间指示）每 30 秒重算一次；
+    /// 原来只在有其它状态变化时才重绘，页面放着不动「到点该出现的待办」不会自己冒出来
+    @State private var nowTick = Date()
+    private let clock = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     /// regular（iPad 侧栏）走双栏；compact（iPhone）保持单列
     @Environment(\.horizontalSizeClass) private var hSize
 
-    private var dayEvents: [TimeEvent] {
+    private func dayEvents(_ d: Date) -> [TimeEvent] {
         // 与当天有交集的记录（含跨零点事件的后半段），按开始时间排序（方向由 ascending 控制）
-        let dayStart = day
+        let dayStart = d
         let dayEnd = LTData.addDays(dayStart, 1)
         let list = allEvents
             .filter { e in
@@ -56,19 +64,19 @@ struct TimelineScreen: View {
     /// 当日待办：当天截止的待办（含循环待办今天该做的，勾过的也显示算进度）；
     /// 按有效截止时刻正序：一次性看 dueDate，循环看本轮 nextDueDate（原 dueDate 日期是旧的，
     /// 直接拿它排序会把旧日期+17:00 排到今天+16:00 前面，与徽标显示对不上）
-    private var dayTodos: [TodoItem] {
+    private func dayTodos(_ d: Date) -> [TodoItem] {
         let list = allTodos.filter { t in
             if t.repeatRule == nil {
                 guard let due = t.dueDate else { return false }
-                return LTData.isSameDay(due, day)
+                return LTData.isSameDay(due, d)
             }
             // 循环待办：只在「今天」显示（历史日不回溯）
-            guard isToday else { return false }
+            guard isToday(d) else { return false }
             if t.doneThisRound { return true }
             // 已越过循环结束日：不再出现在当日待办（本轮已勾过的由上一行保留完成态）
             if t.isRepeatEnded { return false }
             guard let next = t.nextDueDate else { return false }
-            return next <= LTData.addDays(day, 1)
+            return next <= LTData.addDays(d, 1)
         }
         return list.sorted { a, b in
             let ea = effectiveDue(a), eb = effectiveDue(b)
@@ -87,7 +95,7 @@ struct TimelineScreen: View {
         return (false, t.createdAt ?? .distantPast)
     }
 
-    private var isToday: Bool { LTData.isSameDay(day, Date()) }
+    private func isToday(_ d: Date) -> Bool { LTData.isSameDay(d, Date()) }
 
     // MARK: - 周视图辅助
 
@@ -108,6 +116,74 @@ struct TimelineScreen: View {
         weekStart = target
         day = LTData.addDays(target, offset)
         Haptics.selection()
+    }
+
+    /// 当前选中日相对锚点的天偏移（分页索引），夹取到 ±728 天
+    private var dayOffset: Int {
+        let n = LTData.iso.dateComponents([.day], from: anchorDay, to: day).day ?? 0
+        return min(728, max(-728, n))
+    }
+
+    /// 分页滚到某一页 → 提交换日；跨周时同步周条（选中框由 selectedDay 驱动自动跟随）
+    private func commitDay(at offset: Int) {
+        let target = LTData.addDays(anchorDay, offset)
+        guard !LTData.isSameDay(target, day) else { return }
+        day = target
+        if target < weekStart || target >= LTData.addDays(weekStart, 7) {
+            weekStart = LTData.monday(of: target)
+        }
+        Haptics.selection()
+    }
+
+    /// 日分页器：周条以下整块区域左右分页，一页一天。
+    /// 与计划页周视图同款 iOS 17 原生 paging——跟手、松手吸附、拖动中相邻日内容随手可见，
+    /// 动画是系统滚动原生行为，随时可被打断。纵向滚动由每页自己的 ScrollView 负责。
+    private var dayPager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(-728...728, id: \.self) { offset in
+                    dayPage(LTData.addDays(anchorDay, offset))
+                        .containerRelativeFrame(.horizontal)
+                        .id(offset)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollIndicators(.hidden)
+        .scrollPosition(id: $dayScrollIndex, anchor: .center)
+        .onAppear { dayScrollIndex = dayOffset }
+        // 手指滚到某一页 → 换日（日期、周条选中框、跨周联动一起走）
+        .onChange(of: dayScrollIndex) { _, new in
+            guard let new else { return }
+            commitDay(at: new)
+        }
+        // 外部换日（点周条日期 / 翻周箭头 / 回本周 / 跨天校正 / 开始计时归位）：分页跟过去
+        .onChange(of: dayOffset) { _, new in
+            guard dayScrollIndex != new else { return }
+            withAnimation(.snappy(duration: 0.3)) { dayScrollIndex = new }
+        }
+    }
+
+    /// 一页 = 一天的完整内容（正在记录卡 / 计划要点 / 当日待办 / 开始入口 / 色块条 / 流水）
+    private func dayPage(_ d: Date) -> some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                if let r = running {
+                    RunningCard(event: r, onStop: stopAndPick)
+                }
+                dayPlanCard(d)
+                dayTodoCard(d)
+                if hSize == .regular {
+                    wideColumns(d)
+                } else {
+                    compactContent(d)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .floatingTabCompensation(140, regular: 24)
+        }
     }
 
     /// 回到本周今天
@@ -133,23 +209,12 @@ struct TimelineScreen: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    weekBar
-                    if let r = running {
-                        RunningCard(event: r, onStop: stopAndPick)
-                    }
-                    dayPlanCard
-                    dayTodoCard
-                    if hSize == .regular {
-                        wideColumns
-                    } else {
-                        compactContent
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .floatingTabCompensation(140, regular: 24)
+            VStack(spacing: 0) {
+                weekBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                dayPager
             }
             .background(Color(uiColor: .systemGroupedBackground))
             // 跨天校正：回前台 / 系统发午夜通知各校正一次（挂后台过夜后「今天」要跟着走）
@@ -159,12 +224,10 @@ struct TimelineScreen: View {
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
                 syncTodayIfNeeded()
             }
+            .onReceive(clock) { _ in nowTick = Date() }
             .navigationTitle("时间线")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    AIEntryButton()
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         editorTarget = EditorTarget(
@@ -194,11 +257,11 @@ struct TimelineScreen: View {
     // MARK: - 当天「日计划要点」（来自「计划」页的日页）
 
     /// 选中这天在「计划」页写的日计划要点：排了小时的按时刻在前，未排时段（hour = -1）的排后面
-    private var dayPlans: [PlanItem] {
+    private func dayPlans(_ d: Date) -> [PlanItem] {
         allPlans
             .filter { p in
-                guard let d = p.date else { return false }
-                return LTData.isSameDay(d, day)
+                guard let pd = p.date else { return false }
+                return LTData.isSameDay(pd, d)
             }
             .sorted { a, b in
                 let aScheduled = a.hour >= 0
@@ -210,13 +273,13 @@ struct TimelineScreen: View {
 
     /// 计划要点卡：在时间线上直接看、直接勾，不用再切到「计划」页
     @ViewBuilder
-    private var dayPlanCard: some View {
-        let points = dayPlans
+    private func dayPlanCard(_ d: Date) -> some View {
+        let points = dayPlans(d)
         if !points.isEmpty {
             let done = points.filter { $0.isDone }.count
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(isToday ? "今日计划" : "当日计划")
+                    Text(isToday(d) ? "今日计划" : "当日计划")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -229,7 +292,7 @@ struct TimelineScreen: View {
                     PlanPointRow(item: p, showsHour: p.hour >= 0, allowsSchedule: false, onSchedule: {})
                 }
                 if points.count > 6 {
-                    Text("还有 \(points.count - 6) 条，去「计划」页查看")
+                    Text("还有 \(points.count - 6) 条，可在「计划」页查看")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -248,15 +311,15 @@ struct TimelineScreen: View {
 
     /// 当天截止的待办 + 完成进度（点行切换完成状态）
     @ViewBuilder
-    private var dayTodoCard: some View {
-        let todos = dayTodos
+    private func dayTodoCard(_ d: Date) -> some View {
+        let todos = dayTodos(d)
         if !todos.isEmpty {
             let done = todos.filter { $0.isDone || $0.doneThisRound }.count
             let visible = Array(todos.prefix(8))
             let remaining = todos.count - visible.count
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(isToday ? "今日待办" : "当日待办")
+                    Text(isToday(d) ? "今日待办" : "当日待办")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -273,10 +336,14 @@ struct TimelineScreen: View {
                                 LTData.save(context)
                             }
                             Haptics.success()
+                            // 与待办页一致：一次性待办勾选即时回写系统提醒（循环待办不回写、关同步不打扰）
+                            if todo.repeatRule == nil, EventKitSync.shared.autoSync {
+                                Task { await EventKitSync.shared.pushTodo(todo) }
+                            }
                         }
                 }
                 if remaining > 0 {
-                    Text("还有 \(remaining) 条，去「待办」页处理")
+                    Text("还有 \(remaining) 条，可在「待办」页处理")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -295,25 +362,25 @@ struct TimelineScreen: View {
 
     /// iPad（regular）：周条与「正在记录」卡已横贯页顶，这里排下方双栏。
     /// 左栏 38% = 开始/结束入口 + 24h 色块条；右栏 62% = 记录流水（含未记录段与补录）
-    private var wideColumns: some View {
+    private func wideColumns(_ d: Date) -> some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 14) {
-                startControl
-                blockBar
+                startControl(d)
+                blockBar(d)
             }
             .containerRelativeFrame(.horizontal) { width, _ in width * 0.38 }
 
-            flowList
+            flowList(d)
                 .readableContent(maxWidth: 640)
         }
     }
 
     /// iPhone（compact）：单列
     @ViewBuilder
-    private var compactContent: some View {
-        startControl
-        blockBar
-        flowList
+    private func compactContent(_ d: Date) -> some View {
+        startControl(d)
+        blockBar(d)
+        flowList(d)
     }
 
     // MARK: - 周视图条（一整周：周一→周日）
@@ -441,8 +508,8 @@ struct TimelineScreen: View {
     /// 计时入口：只在「今天」显示（历史日不能开始计时），点开按分类层级选事项；
     /// 有记录时页顶的 RunningCard 负责显示「结束」。
     @ViewBuilder
-    private var startControl: some View {
-        if isToday, running == nil {
+    private func startControl(_ d: Date) -> some View {
+        if isToday(d), running == nil {
             Button {
                 showStartPicker = true
             } label: {
@@ -499,12 +566,26 @@ struct TimelineScreen: View {
 
     // MARK: - 时间块条
 
-    private var blockBar: some View {
+    private func blockBar(_ d: Date) -> some View {
+        // 今天：色块条要随时间走——计时中的色块宽度、以及「此刻」指示线，
+        // 原来只在生成视图那一刻算一次，会停在开始计时的位置不动。
+        Group {
+            if isToday(d) {
+                TimelineView(.periodic(from: .now, by: 2)) { ctx in
+                    blockBarContent(d, now: ctx.date)
+                }
+            } else {
+                blockBarContent(d, now: nil)
+            }
+        }
+    }
+
+    private func blockBarContent(_ d: Date, now: Date?) -> some View {
         // 跨零点事件按当天边界裁剪，色块不会画出 24h 条外
-        let dayEnd = LTData.addDays(day, 1)
-        let items = dayEvents.map { e in
-            let s = max(e.start ?? Date(), day)
-            let enRaw = e.end ?? (isToday ? Date() : dayEnd)
+        let dayEnd = LTData.addDays(d, 1)
+        let items = dayEvents(d).map { e in
+            let s = max(e.start ?? Date(), d)
+            let enRaw = e.end ?? (now ?? dayEnd)
             let en = min(enRaw, dayEnd)
             return BlockItem(
                 start: s,
@@ -513,7 +594,7 @@ struct TimelineScreen: View {
             )
         }
         return VStack(spacing: 6) {
-            DayBlockBar(dayStart: day, items: items, now: isToday ? Date() : nil)
+            DayBlockBar(dayStart: d, items: items, now: now)
             HStack {
                 Text("0 点")
                 Spacer()
@@ -528,8 +609,8 @@ struct TimelineScreen: View {
 
     // MARK: - 流水列表
 
-    private var flowList: some View {
-        let entries = flowEntries
+    private func flowList(_ d: Date) -> some View {
+        let entries = flowEntries(d)
         if entries.isEmpty {
             return AnyView(
                 VStack(spacing: 10) {
@@ -540,8 +621,8 @@ struct TimelineScreen: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     // 未来日没有「开始」按钮，提示改成补录/排计划，避免指到不存在的按钮
-                    Text(isToday ? "点上面的「开始」记录，或点右上角 + 补录"
-                                 : day > LTData.startOfDay(Date()) ? "未来的一天：点右上角 + 补录，或在「计划」页排安排"
+                    Text(isToday(d) ? "点「开始」记录，或点右上角 + 补录"
+                                 : d > LTData.startOfDay(Date()) ? "未来的日期：可点右上角 + 补录，或在「计划」页安排"
                                  : "点右上角 + 补录这一天的记录")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
@@ -584,23 +665,38 @@ struct TimelineScreen: View {
         )
     }
 
-    private var flowEntries: [FlowEntry] {
+    /// 流水列表：把一天里所有「没有记录的时间」也按位置排进流水——
+    /// 首段（0 点 → 首条记录）、记录之间的空档、尾段（末条记录 → 24 点 / 今天走到此刻），
+    /// 一律展示为「未记录」并可直接补录。
+    /// 注意：dayEvents 的方向由 ascending 决定，旧写法直接沿它遍历判空档，
+    /// 倒序时空档判断全部失效（整段未记录消失）；这里先还原升序构建、最后统一反转。
+    private func flowEntries(_ d: Date) -> [FlowEntry] {
+        // 未来日：时间还没到，不铺「未记录」段，只列已有记录
+        if d > LTData.startOfDay(Date()) {
+            return dayEvents(d).map { .event($0) }
+        }
+
+        let ordered = ascending ? Array(dayEvents(d)) : Array(dayEvents(d).reversed())
+        let dayEnd = LTData.addDays(d, 1)
+
         var entries: [FlowEntry] = []
-        var prevEnd: Date?
-        for e in dayEvents {
-            let s = e.start ?? Date()
+        // 从当天 0 点开始排：首条记录之前的时间也算未记录
+        var cursor = d
+        for e in ordered {
+            let s = e.start ?? d
             let en = e.end ?? Date()
-            if let p = prevEnd, s > p {
-                entries.append(.gap(start: p, end: s, open: false))
+            if s > cursor {
+                entries.append(.gap(start: cursor, end: s, open: false))
             }
             entries.append(.event(e))
-            prevEnd = en
+            cursor = max(cursor, en)
         }
-        // 尾部空档：只在查看今天时提示「未记录中」（open = true，时长随时间走）
-        if isToday, let p = prevEnd, Date().timeIntervalSince(p) > 60 {
-            entries.append(.gap(start: p, end: Date(), open: true))
+        // 尾部空档：今天补到此刻（时长随时间自己走）；历史日补到 24 点
+        let tailEnd = isToday(d) ? Date() : dayEnd
+        if tailEnd.timeIntervalSince(cursor) > 60 {
+            entries.append(.gap(start: cursor, end: tailEnd, open: isToday(d)))
         }
-        return entries
+        return ascending ? entries : Array(entries.reversed())
     }
 }
 
@@ -649,10 +745,22 @@ struct EventRow: View {
                     Text(event.category?.name ?? "未分类")
                         .font(.body)
                     Spacer(minLength: 8)
-                    Text(Fmt.duration(event.duration))
-                        .font(.subheadline.monospacedDigit())
-                        .frame(minWidth: 60, alignment: .trailing)
-                        .foregroundStyle(event.end == nil ? event.tint : .secondary)
+                    // 计时中的记录：时长必须像顶部 RunningCard 一样每秒自走。
+                    // 原来直接用一次性求值的 event.duration（end ?? Date()），行不重绘，
+                    // 数字永远停在开始那一刻（表现为「刚点开始，下面的记录一直是 0 秒」）。
+                    if event.end == nil {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Text(Fmt.duration(Date().timeIntervalSince(event.start ?? Date())))
+                                .font(.subheadline.monospacedDigit())
+                                .frame(minWidth: 60, alignment: .trailing)
+                                .foregroundStyle(event.tint)
+                        }
+                    } else {
+                        Text(Fmt.duration(event.duration))
+                            .font(.subheadline.monospacedDigit())
+                            .frame(minWidth: 60, alignment: .trailing)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if !event.note.isEmpty {
                     Text(event.note)
@@ -717,7 +825,8 @@ struct GapRow: View {
 // MARK: - 正在记录卡片
 
 struct RunningCard: View {
-    let event: TimeEvent
+    // @ObservedObject：编辑计时中记录的分类/备注时，顶部卡片要跟着变（普通 let 不重绘）
+    @ObservedObject var event: TimeEvent
     let onStop: () -> Void
 
     private var tint: Color { event.tint }
@@ -791,7 +900,7 @@ fileprivate struct StartCategoryPicker: View {
                 } header: {
                     Text("选择要记录的事项")
                 } footer: {
-                    Text("有子分类的可以点进去选更具体的一项。")
+                    Text("子分类可点击进入二级菜单")
                         .font(.footnote)
                 }
             }
@@ -834,7 +943,7 @@ fileprivate struct StartCategoryPicker: View {
                 Button {
                     onStart(parent)
                 } label: {
-                    rowLabel(parent, sub: "不细分，记在这个分类上",
+                    rowLabel(parent, sub: "直接记录在此分类",
                              trailing: Image(systemName: "play.circle"))
                 }
                 .buttonStyle(.plain)

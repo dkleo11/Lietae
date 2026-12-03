@@ -7,9 +7,35 @@ private struct MonthGridHeightKey: PreferenceKey {
 }
 
 struct PlanScreen: View {
+    /// 通知点击之后要推入的页面（日 / 周 / 月），消费后清空
+    @ObservedObject private var router = LTRouter.shared
+    @State private var deepLink: PlanDeepLink?
+
     var body: some View {
         NavigationStack {
             MonthBoard(month: Date(), isRoot: true)
+                .navigationDestination(item: $deepLink) { link in
+                    switch link.kind {
+                    case .day:
+                        PlanDayView(date: link.date)
+                    case .week:
+                        PlanWeekView(week: link.date)
+                    case .month:
+                        MonthBoard(month: link.date, isRoot: false)
+                    }
+                }
+        }
+        .onAppear { consumeDeepLink() }
+        .onChange(of: router.planLink) { _, _ in consumeDeepLink() }
+    }
+
+    /// 切标签页 / 冷启动时把待处理的跳转请求接过来；
+    /// 稍等 0.2 秒，等 PlanScreen 真正挂到屏幕上再推页，否则 push 可能被吞掉
+    private func consumeDeepLink() {
+        guard let link = router.planLink else { return }
+        router.planLink = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            deepLink = link
         }
     }
 }
@@ -22,6 +48,9 @@ struct MonthBoard: View {
 
     @State private var month: Date
     private let isRoot: Bool
+    /// 跨天/回前台的渲染刷新令牌：「今天」高亮、本周胶囊要跟着变
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var dayTick = 0
 
     /// 月历水平分页：当前页索引（相对本月的月偏移，0 = 本月），由 `.scrollPosition` 双向绑定
     @State private var scrollIndex: Int?
@@ -136,10 +165,13 @@ struct MonthBoard: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(isRoot ? "计划" : "月计划")
         .navigationBarTitleDisplayMode(.inline)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            dayTick &+= 1
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { dayTick &+= 1 }
+        }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                AIEntryButton()
-            }
             if isRoot {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
@@ -341,7 +373,7 @@ struct MonthBoard: View {
             PeriodNoteEditor(
                 anchor: month,
                 scope: "month-summary",
-                placeholder: "月底在这里回顾这个月…",
+                placeholder: "月底回顾这个月…",
                 minHeight: 76
             )
         }

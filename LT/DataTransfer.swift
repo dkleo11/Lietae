@@ -60,6 +60,8 @@ struct BackupCategory: Codable {
     var dailyTarget: Int
     /// 父分类 id（nil = 顶级）；旧备份缺此字段按顶级处理
     var parentId: UUID?
+    /// 最后修改时刻（云同步 LWW 判新）；旧备份缺此字段解码为 nil
+    var updatedAt: Date?
 }
 
 struct BackupEvent: Codable {
@@ -69,6 +71,7 @@ struct BackupEvent: Codable {
     var start: Date
     /// nil = 进行中
     var end: Date?
+    var updatedAt: Date?
 }
 
 struct BackupPlanItem: Codable {
@@ -77,6 +80,7 @@ struct BackupPlanItem: Codable {
     var text: String
     var isDone: Bool
     var hour: Int
+    var updatedAt: Date?
 }
 
 struct BackupTodoItem: Codable {
@@ -90,6 +94,7 @@ struct BackupTodoItem: Codable {
     var lastDoneDate: Date?
     /// 循环结束日（可选字段）：旧备份没有它 → 解码为 nil = 永不结束
     var repeatEndDate: Date?
+    var updatedAt: Date?
 }
 
 struct BackupDailyNote: Codable {
@@ -97,6 +102,7 @@ struct BackupDailyNote: Codable {
     var date: Date
     var morning: String
     var evening: String
+    var updatedAt: Date?
 }
 
 struct BackupPeriodNote: Codable {
@@ -104,6 +110,7 @@ struct BackupPeriodNote: Codable {
     var anchorDate: Date
     var scope: String
     var text: String
+    var updatedAt: Date?
 }
 
 struct ImportSummary {
@@ -124,11 +131,13 @@ struct ImportSummary {
 enum DataTransferError: LocalizedError {
     case fileUnreadable
     case notJSON
+    case corrupted(String)
 
     var errorDescription: String? {
         switch self {
-        case .fileUnreadable: return "文件读不出来，可能已损坏"
+        case .fileUnreadable: return "文件无法读取，可能已损坏"
         case .notJSON: return "选中的不是 Lietae 的备份文件"
+        case .corrupted(let detail): return "备份格式不兼容或已损坏：\(detail)"
         }
     }
 }
@@ -161,7 +170,8 @@ enum DataTransfer {
                     isArchived: $0.isArchived,
                     order: Int($0.order),
                     dailyTarget: Int($0.dailyTarget),
-                    parentId: $0.parent?.id
+                    parentId: $0.parent?.id,
+                    updatedAt: $0.updatedAt
                 )
             },
             events: events.map {
@@ -170,7 +180,8 @@ enum DataTransfer {
                     categoryId: $0.category?.id,
                     note: $0.note,
                     start: $0.start ?? Date(),
-                    end: $0.end
+                    end: $0.end,
+                    updatedAt: $0.updatedAt
                 )
             },
             plans: plans.map {
@@ -179,7 +190,8 @@ enum DataTransfer {
                     date: $0.date ?? Date(),
                     text: $0.text,
                     isDone: $0.isDone,
-                    hour: Int($0.hour)
+                    hour: Int($0.hour),
+                    updatedAt: $0.updatedAt
                 )
             },
             todos: todos.map {
@@ -191,7 +203,8 @@ enum DataTransfer {
                     dueDate: $0.dueDate,
                     repeatRule: $0.repeatRule,
                     lastDoneDate: $0.lastDoneDate,
-                    repeatEndDate: $0.repeatEndDate
+                    repeatEndDate: $0.repeatEndDate,
+                    updatedAt: $0.updatedAt
                 )
             },
             dailyNotes: dailyNotes.map {
@@ -199,7 +212,8 @@ enum DataTransfer {
                     id: $0.id ?? UUID(),
                     date: $0.date ?? Date(),
                     morning: $0.morning,
-                    evening: $0.evening
+                    evening: $0.evening,
+                    updatedAt: $0.updatedAt
                 )
             },
             periodNotes: periodNotes.map {
@@ -207,7 +221,8 @@ enum DataTransfer {
                     id: $0.id ?? UUID(),
                     anchorDate: $0.anchorDate ?? Date(),
                     scope: $0.scope,
-                    text: $0.text
+                    text: $0.text,
+                    updatedAt: $0.updatedAt
                 )
             }
         )
@@ -228,10 +243,20 @@ enum DataTransfer {
         return url
     }
 
+    /// 云同步文件的编码：与备份文件同构（可直接当备份导入），但紧凑且键序稳定，
+    /// 便于做「内容有没有变」的哈希比对
+    static func encodeSyncDocument(_ doc: BackupDocument) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(doc)
+    }
+
     static func fileName(for date: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyyMMdd-HHmm"
+        // 精确到秒：同分钟内连导两次不再静默覆盖上一份（.atomic 覆盖无痕）
+        f.dateFormat = "yyyyMMdd-HHmmss"
         return "Lietae备份-\(f.string(from: date)).json"
     }
 
@@ -242,6 +267,9 @@ enum DataTransfer {
         decoder.dateDecodingStrategy = .iso8601
         do {
             return try decoder.decode(BackupDocument.self, from: data)
+        } catch let error as DecodingError {
+            // JSON 本身合法、解码对不上：更像「版本过老/写坏的备份」，别归因成「选错文件」误导排障
+            throw DataTransferError.corrupted("\(error)")
         } catch {
             throw DataTransferError.notJSON
         }
@@ -251,12 +279,19 @@ enum DataTransfer {
     /// 删除与插入放在**同一次 save** 里：中途出错就整体 rollback，
     /// 不会出现「旧数据已删、新数据没进来」的半截状态
     static func replaceAll(with doc: BackupDocument, context: NSManagedObjectContext) throws -> ImportSummary {
-        // 先删（事件引用分类，所以最后删分类）
-        for name in ["TimeEvent", "PlanItem", "TodoItem", "DailyNote", "PeriodNote", "TimeCategory"] {
-            let req = NSFetchRequest<NSManagedObject>(entityName: name)
-            for object in (try context.fetch(req)) {
-                context.delete(object)
+        // 先删（事件引用分类，所以最后删分类）。删除阶段的 fetch 也可能抛错（store 一时性故障），
+        // 此时删除已挂起未提交：必须立刻回滚——否则错误上抛后，之后任何一次 App 内保存
+        // （任意勾选/编辑）都会把这批删除一起提交，出现「半库被清空」
+        do {
+            for name in ["TimeEvent", "PlanItem", "TodoItem", "DailyNote", "PeriodNote", "TimeCategory"] {
+                let req = NSFetchRequest<NSManagedObject>(entityName: name)
+                for object in (try context.fetch(req)) {
+                    context.delete(object)
+                }
             }
+        } catch {
+            context.rollback()
+            throw error
         }
 
         // 分类先建，事件按 categoryId 接回
@@ -270,6 +305,8 @@ enum DataTransfer {
             c.isArchived = b.isArchived
             c.order = Int32(clamping: b.order)
             c.dailyTarget = Int32(clamping: b.dailyTarget)
+            // LWW 判新时刻：旧备份没有该字段 → 按导入时刻算（覆盖导入 = 本机为最新）
+            c.updatedAt = b.updatedAt ?? Date()
             categoryMap[b.id] = c
         }
         // 父子关系在所有分类建好后再接（两遍式），找不到的父 id 按顶级处理
@@ -285,6 +322,7 @@ enum DataTransfer {
             e.start = b.start
             e.end = b.end
             e.category = b.categoryId.flatMap { categoryMap[$0] }
+            e.updatedAt = b.updatedAt ?? Date()
         }
 
         for b in doc.plans {
@@ -294,6 +332,7 @@ enum DataTransfer {
             p.text = b.text
             p.isDone = b.isDone
             p.hour = Int16(clamping: b.hour)
+            p.updatedAt = b.updatedAt ?? Date()
         }
 
         for b in doc.todos {
@@ -307,6 +346,7 @@ enum DataTransfer {
             t.lastDoneDate = b.lastDoneDate
             // 旧备份没有该字段 → 解码即 nil，导入后仍是「永不结束」
             t.repeatEndDate = b.repeatEndDate
+            t.updatedAt = b.updatedAt ?? Date()
         }
 
         for b in doc.dailyNotes {
@@ -315,6 +355,7 @@ enum DataTransfer {
             n.date = b.date
             n.morning = b.morning
             n.evening = b.evening
+            n.updatedAt = b.updatedAt ?? Date()
         }
 
         for b in doc.periodNotes {
@@ -323,8 +364,15 @@ enum DataTransfer {
             n.anchorDate = b.anchorDate
             n.scope = b.scope
             n.text = b.text
+            n.updatedAt = b.updatedAt ?? Date()
         }
 
+        // 导入期间停用 willSave 打戳：保留上面写入的备份 updatedAt（云同步 LWW 需要）。
+        // 备份缺该字段的记录已在上面按导入时刻补值。
+        // defer 清理：save 抛错（rollback 后 throw）时标志也必须移除，否则泄漏的 bypass
+        // 会让之后所有本机编辑不打戳 —— updatedAt 停在旧值，远端修改恒判胜、静默丢数据
+        context.userInfo[CloudSync.stampBypassUserInfoKey] = true
+        defer { context.userInfo.removeObject(forKey: CloudSync.stampBypassUserInfoKey) }
         do {
             try context.save()
         } catch {

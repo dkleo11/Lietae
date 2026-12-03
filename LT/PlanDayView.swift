@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreData
 
 /// 日页 iPad 双栏布局常量（compact 不使用）
 private enum DayLayout {
@@ -24,6 +25,12 @@ struct PlanDayView: View {
     @State private var eventTarget: EditorTarget?
     @State private var hourTarget: HourPlanTarget?
     @State private var scrollTimelineRequest = 0
+    /// 今日实时渲染源：计时中的「已记 / 未记录 / 覆盖率 / 小时条」必须随时间走。
+    /// 只触发 body 重算，不写库；2 秒一刷，肉眼是连续增长。
+    @State private var now = Date()
+    private let liveTicker = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    /// 非 TimeEvent 的原地修改（如计划要点勾选）也要重绘本页的聚合视图
+    @State private var rowRefresh = 0
 
     init(date: Date) {
         self.date = date
@@ -49,28 +56,14 @@ struct PlanDayView: View {
         LTData.aggregateDay(date, events: dayEvents)
     }
 
-    /// 计划要点里已排到具体小时的
-    private var scheduledItems: [PlanItem] {
-        items.filter { $0.hour >= 0 }
-    }
-
     private var unscheduledItems: [PlanItem] {
         items.filter { $0.hour < 0 }
     }
 
-    /// 时间轴的时段：固定 6–23 点，另有数据的小时也补进来
-    private var axisHours: [Int] {
-        var set = Set(6...23)
-        for i in scheduledItems { set.insert(Int(i.hour)) }
-        for e in dayEvents {
-            let d = e.start ?? Date()
-            set.insert(LTData.iso.component(.hour, from: d))
-            if let end = e.end {
-                set.insert(LTData.iso.component(.hour, from: end))
-            }
-        }
-        return set.sorted()
-    }
+    /// 时间轴的时段：全天 0–23 点。没有记录的小时也保留位置（行内展示「未记录」），
+    /// 这样时间轴始终是完整的一天，未记录的时间不会被裁掉（原实现固定 6–23 点，
+    /// 0–5 点等无数据的小时整行缺失）。
+    private var axisHours: [Int] { Array(0...23) }
 
     // MARK: - 顶部摘要
 
@@ -79,7 +72,7 @@ struct PlanDayView: View {
     /// 记录覆盖比例：今天按「从零点到现在」算，往日按整天算
     private var coverage: Double {
         let elapsed: TimeInterval = isToday
-            ? max(3600, Date().timeIntervalSince(LTData.startOfDay(date)))
+            ? max(3600, now.timeIntervalSince(LTData.startOfDay(date)))
             : 86400
         return min(1, recordedSeconds / elapsed)
     }
@@ -111,6 +104,28 @@ struct PlanDayView: View {
         }
         .sheet(item: $hourTarget) { t in
             HourPlanEditor(target: t)
+        }
+        .onReceive(liveTicker) { _ in
+            if isToday { now = Date() }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .NSManagedObjectContextObjectsDidChange, object: context)) { note in
+            // 本页的 dayEvents 是 onAppear 手动取的数组，新增/编辑/删除记录后
+            // 「时间轴」和「今日时间」不会自动重拉——这里只对 TimeEvent 的增删改重取
+            let keys = [NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey]
+            var timeEventTouched = false
+            var anyTouched = false
+            for key in keys {
+                guard let set = note.userInfo?[key] as? NSSet else { continue }
+                let objs = set.allObjects
+                if !objs.isEmpty { anyTouched = true }
+                if objs.contains(where: { $0 is TimeEvent }) { timeEventTouched = true }
+            }
+            if timeEventTouched {
+                reloadEvents()
+            } else if anyTouched {
+                rowRefresh &+= 1   // 计划要点勾选等原地修改：重绘小时条/计数
+            }
         }
     }
 
@@ -185,7 +200,7 @@ struct PlanDayView: View {
             Label("日计划要点", systemImage: "square.and.pencil")
         } footer: {
             if items.isEmpty && newPoint.isEmpty {
-                Text("先把今天要做的事写下来，完成一件勾一件。")
+                Text("写下今天要做的事，完成后逐条勾选。")
             }
         }
     }
@@ -211,7 +226,7 @@ struct PlanDayView: View {
                     hour: h,
                     plans: items.filter { Int($0.hour) == h },
                     segments: segments(in: h),
-                    isCurrentHour: isToday && LTData.iso.component(.hour, from: Date()) == h
+                    isCurrentHour: isToday && LTData.iso.component(.hour, from: now) == h
                 ) {
                     hourTarget = HourPlanTarget(date: date, hour: h, existing: nil)
                 } onRecord: {
@@ -226,7 +241,7 @@ struct PlanDayView: View {
         } header: {
             Label("时间轴", systemImage: "clock")
         } footer: {
-            Text("左列是计划，右列是按小时的实况记录。点一行可以排计划或补录。")
+            Text("左列为计划，右列为按小时的实况记录，点击一行可排计划或补录。")
         }
         .id("timeline")
     }
@@ -238,7 +253,7 @@ struct PlanDayView: View {
                     Image(systemName: "hourglass")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
-                    Text(isToday ? "今天还没有时间记录，去「时间线」开始记录" : "这天没有时间记录")
+                    Text(isToday ? "今天还没有时间记录，可到「时间线」开始记录" : "这天没有时间记录")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -278,7 +293,7 @@ struct PlanDayView: View {
 
     private var morningSection: some View {
         Section {
-            NoteTextEditor(placeholder: "早起写两句：今天的重点、状态…",
+            NoteTextEditor(placeholder: "写下今天的重点与状态…",
                            minHeight: 80, font: .subheadline, text: morningBinding)
         } header: {
             Label("晨间日志", systemImage: "sun.haze")
@@ -287,7 +302,7 @@ struct PlanDayView: View {
 
     private var eveningSection: some View {
         Section {
-            NoteTextEditor(placeholder: "睡前回顾：做了什么、明天注意什么…",
+            NoteTextEditor(placeholder: "今天做了什么、明天注意什么…",
                            minHeight: 80, font: .subheadline, text: eveningBinding)
         } header: {
             Label("夜晚总结", systemImage: "moon.stars")
@@ -340,11 +355,13 @@ struct PlanDayView: View {
         var order: [String] = []
         for e in dayEvents {
             let s = e.start ?? h0
-            let en = e.end ?? max(s, min(Date(), h1))
+            let en = e.end ?? max(s, min(now, h1))
             let from = max(0, s.timeIntervalSince(h0))
             let to = min(3600, en.timeIntervalSince(h0))
             guard to > from else { continue }
-            let key = e.category?.name ?? "event-\(e.id ?? UUID())"
+            // 按分类 id 归并重叠区间：不同父分类下的同名子分类（或同名顶级）不能混成一组；
+            // 无分类的事件用自身 id 兜底（原 `?? UUID()` 每次渲染生成新 key，分组会漂移）
+            let key = e.category?.id?.uuidString ?? "uncat-\(e.id?.uuidString ?? "none")"
             if groups[key] == nil {
                 order.append(key)
                 groups[key] = []
@@ -387,8 +404,8 @@ struct PlanDayView: View {
 
     private var unrecordedSeconds: TimeInterval? {
         guard isToday else { return nil }
-        let start = min(dayEvents.first?.start ?? Date(), Date())
-        return max(0, Date().timeIntervalSince(start) - recordedSeconds)
+        let start = min(dayEvents.first?.start ?? now, now)
+        return max(0, now.timeIntervalSince(start) - recordedSeconds)
     }
 
     private func reloadEvents() {
@@ -551,12 +568,18 @@ struct HourAxisRow: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 if isEmpty {
-                    HourDashedRule()
-                        .stroke(
-                            Color.secondary.opacity(0.2),
-                            style: StrokeStyle(lineWidth: 1, dash: [2, 3])
-                        )
-                        .frame(height: 12)
+                    HStack(spacing: 6) {
+                        Text("未记录")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .fixedSize()
+                        HourDashedRule()
+                            .stroke(
+                                Color.secondary.opacity(0.2),
+                                style: StrokeStyle(lineWidth: 1, dash: [2, 3])
+                            )
+                            .frame(height: 12)
+                    }
                 } else {
                     Capsule()
                         .fill(Color.secondary.opacity(0.08))
