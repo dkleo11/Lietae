@@ -20,6 +20,23 @@
             "tintColor": "#3B82F6",
             "category": "lifestyle",
             "screenshots": {
+                "iphone": [
+                    {
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-tab0.png",
+                        "width": 1206,
+                        "height": 2622
+                    },
+                    {
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-tab1.png",
+                        "width": 1206,
+                        "height": 2622
+                    },
+                    {
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-tab2.png",
+                        "width": 1206,
+                        "height": 2622
+                    }
+                ],
                 "ipad": [
                     {
                         "imageURL": "https://dkleo11.github.io/Lietae/screenshots/shot-tab0.png",
