@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 // MARK: - 颜色
 
@@ -32,15 +36,28 @@ enum Haptics {
     }
     static func success() {
         guard enabled else { return }
+        #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #elseif os(macOS)
+        // Mac 没有 Taptic Engine，走触控板反馈（无触控板时系统静默忽略）
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        #endif
     }
     static func light() {
         guard enabled else { return }
+        #if os(iOS)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        #endif
     }
     static func selection() {
         guard enabled else { return }
+        #if os(iOS)
         UISelectionFeedbackGenerator().selectionChanged()
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        #endif
     }
 }
 

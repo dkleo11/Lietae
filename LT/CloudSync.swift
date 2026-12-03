@@ -1,7 +1,11 @@
 import CoreData
 import CryptoKit
 import SwiftUI
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+#endif
 import UniformTypeIdentifiers
 
 // MARK: - iCloud Drive 数据同步（文件中转方案）
@@ -413,6 +417,8 @@ final class CloudSync: NSObject, ObservableObject {
                 removePresenter()
                 pushWork?.cancel(); pushWork = nil
                 presenterDebounce?.cancel(); presenterDebounce = nil
+                #if os(iOS)
+                // 修复10：声明后台任务，争取 iOS 的几秒宽限把写盘做完，而不是被直接挂起
                 let task = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
                 Task {
                     await runSyncNow(reason: "进后台")
@@ -420,6 +426,11 @@ final class CloudSync: NSObject, ObservableObject {
                         UIApplication.shared.endBackgroundTask(task)
                     }
                 }
+                #else
+                // macOS 没有 beginBackgroundTask；.background 相位本身也很少触发，
+                // 直接跑一轮同步即可（进程不会被立刻挂起，属可接受的降级）
+                Task { await runSyncNow(reason: "进后台") }
+                #endif
             }
         @unknown default:
             break
@@ -1437,9 +1448,15 @@ struct CloudSyncScreen: View {
         }
         .readableContent(maxWidth: 640)
         .floatingTabCompensation(0, regular: 24)
+        #if os(iOS)
         .background(Color(uiColor: .systemGroupedBackground))
+        #else
+        .background(Color(nsColor: .windowBackgroundColor))
+        #endif
         .navigationTitle("iCloud数据同步")
+        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        #endif
         .fileImporter(
             isPresented: $showFolderPicker,
             allowedContentTypes: [.folder]
