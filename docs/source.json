@@ -81,6 +81,7 @@
     "news": [
         {
             "title": "Lietae 1.0 发布",
+            "identifier": "lietae-1.0-release",
             "caption": "Lietae 首个公开发布版本现已上线。",
             "date": "2026-12-03",
             "notify": false,
