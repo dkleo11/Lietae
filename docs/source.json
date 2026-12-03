@@ -22,39 +22,44 @@
             "screenshots": {
                 "iphone": [
                     {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-tab0.png",
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-timeline.png",
                         "width": 1206,
                         "height": 2622
                     },
                     {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-tab1.png",
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-plan.png",
                         "width": 1206,
                         "height": 2622
                     },
                     {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-tab2.png",
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-stats.png",
+                        "width": 1206,
+                        "height": 2622
+                    },
+                    {
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-todo.png",
                         "width": 1206,
                         "height": 2622
                     }
                 ],
                 "ipad": [
                     {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/shot-tab0.png",
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-timeline.png",
                         "width": 2064,
                         "height": 2752
                     },
                     {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/shot-tab1.png",
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-plan.png",
                         "width": 2064,
                         "height": 2752
                     },
                     {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/shot-tab2.png",
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-stats.png",
                         "width": 2064,
                         "height": 2752
                     },
                     {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/shot-tab3.png",
+                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-todo.png",
                         "width": 2064,
                         "height": 2752
                     }
