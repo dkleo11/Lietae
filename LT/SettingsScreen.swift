@@ -938,14 +938,8 @@ struct AppIconScreen: View {
     /// 当前只有默认图标，直接记录选择即可。
     private func select(_ option: AppIconOption) {
         guard appIconChoice != option.id else { return }
+        let iconName: String? = option.id.isEmpty ? nil : option.id
         DispatchQueue.main.async {
-            #if os(macOS)
-            // macOS 不支持运行时换 App 图标（Dock/Finder 图标由 bundle 决定），
-            // 当前只有默认图标，直接记录选择
-            appIconChoice = option.id
-            showToast(option.name)
-            #else
-            let iconName: String? = option.id.isEmpty ? nil : option.id
             UIApplication.shared.setAlternateIconName(iconName) { error in
                 DispatchQueue.main.async {
                     if error == nil {
@@ -954,7 +948,6 @@ struct AppIconScreen: View {
                     }
                 }
             }
-            #endif
         }
     }
 

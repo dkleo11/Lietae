@@ -1,11 +1,7 @@
 import CoreData
 import EventKit
 import SwiftUI
-#if os(iOS)
 import UIKit
-#elseif os(macOS)
-import AppKit
-#endif
 
 // MARK: - EventKit 同步管理
 
@@ -1203,16 +1199,9 @@ struct SystemSyncSection: View {
         // iOS 26 行为变更：app-settings: 深链落在设置主页而非本 App 页面
         // （openSettingsURLString / openNotificationSettingsURLString / app-settings:bundleId 实测皆然，26.3 模拟器三次复现）。
         // 不再折腾深链：按钮只负责打开系统设置，具体路径靠 footer 文案引导。
-        #if os(macOS)
-        // Mac 上直接落到「隐私与安全性 › 日历/提醒事项」，省一层找路
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
-            NSWorkspace.shared.open(url)
-        }
-        #else
         if let url = URL(string: UIApplication.openSettingsURLString) {
             openURL(url)
         }
-        #endif
     }
 
     private func runSync() {

@@ -1,9 +1,5 @@
 import SwiftUI
-#if os(macOS)
-import AppKit
-#else
 import UIKit
-#endif
 import UserNotifications
 
 /// 通知设置（二级页）：所有提醒时间的选择都在这里，根设置页只留一个入口
@@ -102,15 +98,9 @@ struct NotificationSettingsScreen: View {
         }
         .readableContent(maxWidth: 640)
         .floatingTabCompensation(0, regular: 24)
-        #if os(iOS)
         .background(Color(uiColor: .systemGroupedBackground))
-        #else
-        .background(Color(nsColor: .windowBackgroundColor))
-        #endif
         .navigationTitle("通知")
-        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        #endif
         .onAppear { refreshAuthStatus() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { refreshAuthStatus() }
@@ -161,20 +151,9 @@ struct NotificationSettingsScreen: View {
     }
 
     private func openSystemSettings() {
-        #if os(macOS)
-        // 通知设置深链；个别系统版本不认，退化到系统设置首页
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension"),
-           NSWorkspace.shared.open(url) {
-            return
-        }
-        if let fallback = URL(string: "x-apple.systempreferences:") {
-            NSWorkspace.shared.open(fallback)
-        }
-        #else
         if let url = URL(string: UIApplication.openSettingsURLString) {
             openURL(url)
         }
-        #endif
     }
 
     private func requestAuth() {

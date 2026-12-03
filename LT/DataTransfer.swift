@@ -2,12 +2,6 @@ import SwiftUI
 import CoreData
 import UniformTypeIdentifiers
 
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
-
 // MARK: - 备份 JSON 结构（导出/导入都用这一份定义）
 
 /// 全量备份文档。字段名保持稳定，导出文件本身就是用户可长期保存的档案。
@@ -526,73 +520,6 @@ private extension ImportSummary {
 
 // MARK: - 系统分享面板
 
-#if os(macOS)
-/// macOS 没有 UIActivityViewController：用一个 sheet 承载 NSSharingServicePicker。
-/// sheet 本身有文字和「完成」按钮（不会空白），picker 锚在按钮上，可重复弹出。
-private struct ShareSheet: View {
-    let items: [Any]
-    @Environment(\.dismiss) private var dismiss
-    @State private var token = 0
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Text("系统分享")
-                .font(.headline)
-            Text("共享菜单已在本窗口弹出；若没有出现，或想换一个分享目标，点下方按钮。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 10) {
-                Button("打开共享菜单") { token += 1 }
-                    .background(SharePickerAnchor(items: items, token: token))
-                Button("完成") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 380)
-        .onAppear { token = 1 }
-    }
-}
-
-/// NSSharingServicePicker 必须在 view 进了 window 之后才 show，
-/// 所以 updateNSView 里带重试，等 SwiftUI 把 sheet 挂到窗口上。
-private struct SharePickerAnchor: NSViewRepresentable {
-    let items: [Any]
-    let token: Int
-
-    final class Coordinator {
-        var lastToken = -1
-        var picker: NSSharingServicePicker?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard token > 0, context.coordinator.lastToken != token else { return }
-        context.coordinator.lastToken = token
-        present(nsView, coordinator: context.coordinator, attempt: 0)
-    }
-
-    private func present(_ view: NSView, coordinator: Coordinator, attempt: Int) {
-        if view.window == nil, attempt < 40 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak view] in
-                guard let view else { return }
-                present(view, coordinator: coordinator, attempt: attempt + 1)
-            }
-            return
-        }
-        guard view.window != nil else { return }
-        let picker = NSSharingServicePicker(items: items)
-        coordinator.picker = picker
-        picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
-    }
-}
-#else
 private struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
 
@@ -602,7 +529,6 @@ private struct ShareSheet: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
-#endif
 
 /// 分享面板需要 Identifiable 的载体；不给 Foundation 的 URL 加协议扩展
 struct IdentifiedURL: Identifiable {

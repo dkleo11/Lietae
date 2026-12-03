@@ -1,73 +1,27 @@
 import SwiftUI
 import CoreData
-import UserNotifications
-#if os(iOS)
 import UIKit
-#elseif os(macOS)
-import AppKit
-#endif
+import UserNotifications
 
 @main
 struct LTApp: App {
     let persistence = PersistenceController.shared
-    #if os(iOS)
     @UIApplicationDelegateAdaptor(LTAppDelegate.self) private var appDelegate
-    #else
-    @NSApplicationDelegateAdaptor(LTAppDelegate.self) private var appDelegate
-    #endif
 
     var body: some Scene {
-        #if os(macOS)
         WindowGroup {
-            rootContent
-        }
-        .defaultSize(width: 1280, height: 860)
-        .windowToolbarStyle(.unified)
-        .commands { macCommands }
-        #else
-        WindowGroup {
-            rootContent
-        }
-        #endif
-    }
-
-    /// 两个平台共用的根视图接线（上下文注入 + 外观 + 系统同步 + 云同步）
-    private var rootContent: some View {
-        #if os(macOS)
-        // Mac 上留出最小可用窗口，避免侧栏 + 内容挤成一团
-        sharedRoot.frame(minWidth: 900, minHeight: 620)
-        #else
-        sharedRoot
-        #endif
-    }
-
-    private var sharedRoot: some View {
-        RootTabView()
-            .environment(\.managedObjectContext, persistence.container.viewContext)
-            .modifier(AppearanceModifier())
-            // 系统同步接线：注册 EKEventStoreChanged 监听；真正是否同步由 autoSync 开关决定
-            .modifier(SystemSyncLifecycle(context: persistence.container.viewContext))
-            // iCloud Drive 数据同步接线：启动 / 前后台 / 30 秒轮询（是否启用由云同步开关决定）
-            .modifier(CloudSyncLifecycle(context: persistence.container.viewContext))
-    }
-
-    #if os(macOS)
-    /// Mac 菜单栏：⌘R 打开「设置」（Mac 用户习惯把偏好放这里）
-    @CommandsBuilder
-    private var macCommands: some Commands {
-        CommandGroup(replacing: .appSettings) {
-            Button("设置…") {
-                LTRouter.shared.tabRequest = .settings
-                NSApp.activate(ignoringOtherApps: true)
-            }
-            .keyboardShortcut(",", modifiers: .command)
+            RootTabView()
+                .environment(\.managedObjectContext, persistence.container.viewContext)
+                .modifier(AppearanceModifier())
+                // 系统同步接线：注册 EKEventStoreChanged 监听；真正是否同步由 autoSync 开关决定
+                .modifier(SystemSyncLifecycle(context: persistence.container.viewContext))
+                // iCloud Drive 数据同步接线：启动 / 前后台 / 30 秒轮询（是否启用由云同步开关决定）
+                .modifier(CloudSyncLifecycle(context: persistence.container.viewContext))
         }
     }
-    #endif
 }
 
 /// 通知接线：系统通知代理（点击通知 → 跳转）+ 启动时把本地通知排程接管过来
-#if os(iOS)
 final class LTAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication,
@@ -77,23 +31,7 @@ final class LTAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         NotificationService.shared.start(context: PersistenceController.shared.container.viewContext)
         return true
     }
-}
-#else
-final class LTAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        UNUserNotificationCenter.current().delegate = self
-        NotificationService.shared.start(context: PersistenceController.shared.container.viewContext)
-    }
 
-    /// 关掉窗口就退出：单窗口工具类 App，留着空壳进程只会让用户以为没关干净
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
-    }
-}
-#endif
-
-/// 两个平台共用的通知代理回调
-extension LTAppDelegate {
     /// App 在前台时不弹横幅：正在看 App 的人不需要系统再打断一次
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
