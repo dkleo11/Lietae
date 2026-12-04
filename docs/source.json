@@ -1,99 +1,108 @@
 {
-    "name": "Lietae",
-    "identifier": "com.leo.lietae.source",
-    "subtitle": "时间记录与计划",
-    "description": "Lietae 官方软件源。Lietae 是一款时间记录与计划管理应用，以年、月、周、日四级计划体系为核心，结合轻量的时间记录与统计功能。",
-    "website": "https://github.com/dkleo11/Lietae",
-    "iconURL": "https://dkleo11.github.io/Lietae/icon.png",
-    "tintColor": "#3B82F6",
-    "featuredApps": [
-        "com.leo.shiji"
-    ],
-    "apps": [
-        {
-            "name": "Lietae",
-            "bundleIdentifier": "com.leo.shiji",
-            "developerName": "dkleo11",
-            "subtitle": "四级计划与时间记录",
-            "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、时间轴对照、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• 隐私：不包含任何遥测或第三方网络请求，所有数据默认仅存储在设备本地。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
-            "iconURL": "https://dkleo11.github.io/Lietae/icon.png",
-            "tintColor": "#3B82F6",
-            "category": "lifestyle",
-            "appPermissions": {
-                "entitlements": [],
-                "privacy": {
-                    "NSCalendarsFullAccessUsageDescription": "同步读取系统日历事件并导出时间记录到日历",
-                    "NSRemindersFullAccessUsageDescription": "同步读取系统提醒事项并导出待办到提醒事项"
-                }
-            },
-            "screenshots": {
-                "iphone": [
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-timeline.png",
-                        "width": 1206,
-                        "height": 2622
-                    },
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-plan.png",
-                        "width": 1206,
-                        "height": 2622
-                    },
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-stats.png",
-                        "width": 1206,
-                        "height": 2622
-                    },
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-todo.png",
-                        "width": 1206,
-                        "height": 2622
-                    }
-                ],
-                "ipad": [
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-timeline.png",
-                        "width": 2064,
-                        "height": 2752
-                    },
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-plan.png",
-                        "width": 2064,
-                        "height": 2752
-                    },
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-stats.png",
-                        "width": 2064,
-                        "height": 2752
-                    },
-                    {
-                        "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-todo.png",
-                        "width": 2064,
-                        "height": 2752
-                    }
-                ]
-            },
-            "versions": [
-                {
-                    "version": "1.0",
-                    "buildVersion": "1",
-                    "date": "2026-12-03",
-                    "localizedDescription": "首个公开发布版本。",
-                    "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.0/Lietae-1.0.ipa",
-                    "size": 1790701,
-                    "minOSVersion": "17.0"
-                }
-            ]
+  "name": "Lietae",
+  "identifier": "com.leo.lietae.source",
+  "subtitle": "时间记录与计划",
+  "description": "Lietae 官方软件源。Lietae 是一款时间记录与计划管理应用，以年、月、周、日四级计划体系为核心，结合轻量的时间记录与统计功能。",
+  "website": "https://github.com/dkleo11/Lietae",
+  "iconURL": "https://dkleo11.github.io/Lietae/icon.png",
+  "tintColor": "#3B82F6",
+  "featuredApps": [
+    "com.leo.shiji"
+  ],
+  "apps": [
+    {
+      "name": "Lietae",
+      "bundleIdentifier": "com.leo.shiji",
+      "developerName": "dkleo11",
+      "subtitle": "四级计划与时间记录",
+      "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、时间轴对照、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• 隐私：不包含任何遥测或第三方网络请求，所有数据默认仅存储在设备本地。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
+      "iconURL": "https://dkleo11.github.io/Lietae/icon.png",
+      "tintColor": "#3B82F6",
+      "category": "lifestyle",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCalendarsFullAccessUsageDescription": "同步读取系统日历事件并导出时间记录到日历",
+          "NSRemindersFullAccessUsageDescription": "同步读取系统提醒事项并导出待办到提醒事项"
         }
-    ],
-    "news": [
+      },
+      "screenshots": {
+        "iphone": [
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-timeline.png",
+            "width": 1206,
+            "height": 2622
+          },
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-plan.png",
+            "width": 1206,
+            "height": 2622
+          },
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-stats.png",
+            "width": 1206,
+            "height": 2622
+          },
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-todo.png",
+            "width": 1206,
+            "height": 2622
+          }
+        ],
+        "ipad": [
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-timeline.png",
+            "width": 2064,
+            "height": 2752
+          },
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-plan.png",
+            "width": 2064,
+            "height": 2752
+          },
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-stats.png",
+            "width": 2064,
+            "height": 2752
+          },
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-todo.png",
+            "width": 2064,
+            "height": 2752
+          }
+        ]
+      },
+      "versions": [
         {
-            "title": "Lietae 1.0 发布",
-            "identifier": "lietae-1.0-release",
-            "caption": "Lietae 首个公开发布版本现已上线。",
-            "date": "2026-12-03",
-            "notify": false,
-            "appID": "com.leo.shiji",
-            "url": "https://github.com/dkleo11/Lietae"
+          "version": "1.1",
+          "buildVersion": "2",
+          "date": "2026-12-04",
+          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.1/Lietae-1.1.ipa",
+          "size": 3489434,
+          "localizedDescription": "新增应用图标切换：设置 › 个性化 › 应用图标，提供玻璃（默认）、极简、玻璃2、线条四种样式，切换即时生效。新增待办编辑：支持修改标题、日期、时间与循环规则，一次性与循环待办可互相转换，循环待办可设置结束日期。时间线待办支持跨日显示：未来日期按循环周期推算应做事项，历史日期显示当日完成的轮次。",
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.0",
+          "buildVersion": "1",
+          "date": "2026-12-03",
+          "localizedDescription": "首个公开发布版本。",
+          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.0/Lietae-1.0.ipa",
+          "size": 1790701,
+          "minOSVersion": "17.0"
         }
-    ]
+      ]
+    }
+  ],
+  "news": [
+    {
+      "title": "Lietae 1.0 发布",
+      "identifier": "lietae-1.0-release",
+      "caption": "Lietae 首个公开发布版本现已上线。",
+      "date": "2026-12-03",
+      "notify": false,
+      "appID": "com.leo.shiji",
+      "url": "https://github.com/dkleo11/Lietae"
+    }
+  ]
 }
