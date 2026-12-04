@@ -249,6 +249,73 @@ extension TodoItem {
         return due <= Date()
     }
 
+    /// 周期解析：(单位, 步长≥1)；非循环返回 nil
+    private var repeatParts: (kind: String, step: Int)? {
+        guard let rule = repeatRule, let sep = rule.firstIndex(of: ":") else { return nil }
+        let kind = String(rule[..<sep])
+        let n = max(1, Int(String(rule[rule.index(after: sep)...])) ?? 1)
+        return (kind, n)
+    }
+
+    private static func calendarComponent(_ kind: String) -> Calendar.Component? {
+        switch kind {
+        case "hour": return .hour
+        case "day": return .day
+        case "week": return .weekOfYear
+        case "month": return .month
+        case "year": return .year
+        default: return nil
+        }
+    }
+
+    /// 各周期的平均时长：只用来粗估第几轮，再用日历精确算（月/年长度不均匀）
+    private static func averageSeconds(_ kind: String) -> TimeInterval {
+        switch kind {
+        case "hour": return 3600
+        case "day": return 86400
+        case "week": return 604800
+        case "month": return 2629800
+        default: return 31557600
+        }
+    }
+
+    /// 循环待办在指定某天的「一轮」时刻：当天有安排返回该时刻，否则 nil。
+    /// 从锚点（上次完成时刻 → 没有则首轮截止日 → 再没有则创建时刻）按周期往后推序列：
+    /// 12.4 起每 3 天 → 12.4、12.7、12.10… 每天都有一轮；落在循环结束日之后的那轮不算。
+    /// 时间线日视图靠它把循环待办画在每一个该出现的日期上，而不是只画今天。
+    func repeatOccurrence(on day: Date) -> Date? {
+        guard let (kind, n) = repeatParts,
+              let component = TodoItem.calendarComponent(kind),
+              let anchor = lastDoneDate ?? dueDate ?? createdAt else { return nil }
+        let cal = Calendar.current
+        let dayStart = LTData.startOfDay(day)
+        guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { return nil }
+        // 用平均时长估一个 k（可能差 1~2 轮），再用日历精确前后微调
+        var k = max(0, Int(floor(dayStart.timeIntervalSince(anchor) / (Double(n) * TodoItem.averageSeconds(kind)))) - 1)
+        var candidate = cal.date(byAdding: component, value: n * k, to: anchor) ?? anchor
+        while k > 0, let prev = cal.date(byAdding: component, value: -n, to: candidate), prev >= dayStart {
+            candidate = prev
+            k -= 1
+        }
+        while candidate < dayStart {
+            guard let next = cal.date(byAdding: component, value: n, to: candidate), next > candidate else { return nil }
+            candidate = next
+        }
+        guard candidate < dayEnd else { return nil }
+        // 循环结束日按整日比较：这一轮落在结束日当天仍算有效
+        if let end = repeatEndDate, LTData.startOfDay(candidate) > LTData.startOfDay(end) { return nil }
+        return candidate
+    }
+
+    /// 某一天的完成态（时间线日卡用）：今天看本轮是否勾过（循环）/ isDone（一次性）；
+    /// 其它日期只认「上次完成时刻正好落在那天」——只存最近一次完成时刻，更早的无法回溯
+    func isDone(on day: Date) -> Bool {
+        if repeatRule == nil { return isDone }
+        if LTData.isSameDay(day, Date()) { return doneThisRound }
+        guard let last = lastDoneDate else { return false }
+        return LTData.isSameDay(last, day)
+    }
+
     /// 勾选切换：一次性待办翻转 isDone 并记变更时刻；循环待办记本轮完成日（再点撤销）。
     /// 一次性待办的 lastDoneDate 从此充当「最后状态变更时刻」：EventKit 双向同步靠它和
     /// 上次同步时刻比较，判断本地勾选与系统勾选谁更新（勾与取消都要记，否则取消无法判新旧）

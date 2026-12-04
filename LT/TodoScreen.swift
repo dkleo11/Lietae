@@ -9,6 +9,8 @@ struct TodoScreen: View {
     private var todos: FetchedResults<TodoItem>
 
     @State private var editorPresented = false
+    /// 正在编辑的待办（非 nil 时弹编辑器）；nil = 新建
+    @State private var editing: TodoItem?
     @State private var showDone = false
     /// 勾选完成时那一行的 UUID，用来播放完成动画
     @State private var animatingID: UUID?
@@ -50,8 +52,13 @@ struct TodoScreen: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(active) { todo in
-                        TodoRow(todo: todo, animating: animatingID == todo.id)
+                        TodoRow(todo: todo, animating: animatingID == todo.id, onEdit: { editing = todo })
                             .onTapGesture { toggle(todo) }
+                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
+                                    .tint(.blue)
+                            }
+                            .contextMenu { editMenu(todo) }
                     }
                     .onDelete { indexSet in
                         delete(at: indexSet, in: active)
@@ -76,9 +83,14 @@ struct TodoScreen: View {
                                 }
                             }
                             ForEach(done) { todo in
-                                TodoRow(todo: todo)
+                                TodoRow(todo: todo, onEdit: { editing = todo })
                                     // 已完成的行也能点：一次性待办撤销完成、循环待办撤销本轮
                                     .onTapGesture { toggle(todo) }
+                                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                        Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
+                                            .tint(.blue)
+                                    }
+                                    .contextMenu { editMenu(todo) }
                             }
                             .onDelete { indexSet in
                                 delete(at: indexSet, in: done)
@@ -111,7 +123,15 @@ struct TodoScreen: View {
             .sheet(isPresented: $editorPresented) {
                 TodoEditor()
             }
+            .sheet(item: $editing) { todo in
+                TodoEditor(todo: todo)
+            }
         }
+    }
+
+    /// 长按菜单：编辑（补时间、改周期都从这里进）
+    private func editMenu(_ todo: TodoItem) -> some View {
+        Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
     }
 
     private func toggle(_ todo: TodoItem) {
@@ -158,6 +178,10 @@ struct TodoRow: View {
     var showsDue: Bool = true
     /// 刚被勾选：播放完成动画（圆点弹一下 + 背景闪一下）
     var animating: Bool = false
+    /// 时间线日卡用：未来/历史日的完成态按「当天那一轮」算，不能沿用今天本轮的状态
+    var doneOverride: Bool? = nil
+    /// 行尾 ⓘ 按钮的回调（非 nil 时显示）：点它进编辑器，比右滑/长按好发现
+    var onEdit: (() -> Void)? = nil
 
     private var dueText: (String, Color)? {
         guard let due = todo.effectiveDue else { return nil }
@@ -180,8 +204,9 @@ struct TodoRow: View {
         return Fmt.clock(due)
     }
 
-    /// 行显示用的完成态：一次性看 isDone，循环看本轮是否勾过
-    private var doneNow: Bool { todo.isDone || todo.doneThisRound }
+    /// 行显示用的完成态：日卡传入 doneOverride（未来/历史日按当天算）则用它；
+    /// 否则一次性看 isDone，循环看本轮是否勾过
+    private var doneNow: Bool { doneOverride ?? (todo.isDone || todo.doneThisRound) }
 
     var body: some View {
         let done = doneNow || animating
@@ -217,6 +242,18 @@ struct TodoRow: View {
                         .foregroundStyle(color)
                 }
             }
+            // ⓘ 编辑按钮：Button 自带手势优先于行上的 onTapGesture，不会误触发勾选
+            if let onEdit {
+                Button(action: onEdit) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("编辑")
+            }
         }
         .padding(.vertical, 2)
         .background(
@@ -227,13 +264,15 @@ struct TodoRow: View {
     }
 }
 
-// MARK: - 新建待办
+// MARK: - 新建 / 编辑待办
 
 struct TodoEditor: View {
+    /// nil = 新建；非 nil = 编辑这条待办（回填后保存时原地更新）
+    let todo: TodoItem?
     @Environment(\.managedObjectContext) private var context
     @Environment(\.dismiss) private var dismiss
 
-    @State private var title = ""
+    @State private var title: String
     @State private var hasDate = false
     @State private var dueDate = Date()
     /// 是否指定具体时间（小时:分钟）；只选日期时存当天 0 点
@@ -248,6 +287,28 @@ struct TodoEditor: View {
     @FocusState private var titleFocused: Bool
 
     private let repeatUnits = [("hour", "小时"), ("day", "天"), ("week", "周"), ("month", "月"), ("year", "年")]
+
+    /// 编辑模式：把已有待办的字段拆回编辑器的开关态
+    init(todo: TodoItem? = nil) {
+        self.todo = todo
+        _title = State(initialValue: todo?.title ?? "")
+        if let due = todo?.dueDate {
+            _hasDate = State(initialValue: true)
+            _dueDate = State(initialValue: due)
+            _dueTime = State(initialValue: due)
+            _hasTime = State(initialValue: due != LTData.startOfDay(due))
+        }
+        if let rule = todo?.repeatRule {
+            let parts = rule.split(separator: ":", maxSplits: 1)
+            _hasRepeat = State(initialValue: true)
+            _repeatUnit = State(initialValue: parts.first.map(String.init) ?? "day")
+            _repeatEvery = State(initialValue: max(1, parts.count > 1 ? (Int(parts[1]) ?? 1) : 1))
+        }
+        if let end = todo?.repeatEndDate {
+            _hasRepeatEnd = State(initialValue: true)
+            _repeatEndDate = State(initialValue: end)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -326,7 +387,7 @@ struct TodoEditor: View {
                     }
                 }
             }
-            .navigationTitle("新待办")
+            .navigationTitle(todo == nil ? "新待办" : "编辑待办")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -338,8 +399,18 @@ struct TodoEditor: View {
                         .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .onAppear { titleFocused = true }
+            // 新建时自动聚焦标题；编辑时不要一进来就弹键盘
+            .onAppear { if todo == nil { titleFocused = true } }
         }
+    }
+
+    /// 截止日的合成结果：没开日期 → nil；只选日期 → 当天 0 点；开了具体时间 → 日期 + 小时分钟
+    private var composedDue: Date? {
+        guard hasDate else { return nil }
+        let d = LTData.startOfDay(dueDate)
+        guard hasTime else { return d }
+        let dc = Calendar.current.dateComponents([.hour, .minute], from: dueTime)
+        return Calendar.current.date(bySettingHour: dc.hour ?? 0, minute: dc.minute ?? 0, second: 0, of: d) ?? d
     }
 
     private func save() {
@@ -348,32 +419,50 @@ struct TodoEditor: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
+            let n = max(1, repeatEvery)
+            let rule = hasRepeat ? "\(repeatUnit):\(n)" : nil
+            // 循环结束日：只在「循环开启 + 结束日期开关打开」时写入（只选日期 → 当天 0 点）；
+            // 其余情况一律 nil，表示永不结束
+            let end = (hasRepeat && hasRepeatEnd) ? LTData.startOfDay(repeatEndDate) : nil
+
+            if let todo, !todo.isDeleted, todo.managedObjectContext != nil {
+                // 编辑：原地更新，不碰 id / 创建时间（统计按它们归属）
+                let wasRepeating = todo.repeatRule != nil
+                todo.title = text
+                todo.dueDate = composedDue
+                todo.repeatRule = rule
+                todo.repeatEndDate = end
+                if hasRepeat {
+                    if !wasRepeating {
+                        // 一次性 → 循环：完成态清零，首轮从新截止日算
+                        todo.isDone = false
+                        todo.lastDoneDate = nil
+                    }
+                    // 循环 → 循环：保留上次完成时刻作锚点，下一轮按新周期从那里推
+                } else if wasRepeating {
+                    // 循环 → 一次性：循环待办 isDone 恒 false，转成未完成的一次性待办
+                    todo.isDone = false
+                    todo.lastDoneDate = nil
+                }
+                LTData.save(context)
+                // 一次性待办改动即时回写系统提醒（循环待办不回写、关同步不打扰）
+                if todo.repeatRule == nil, EventKitSync.shared.autoSync {
+                    Task { await EventKitSync.shared.pushTodo(todo) }
+                }
+                Haptics.success()
+                dismiss()
+                return
+            }
+
             let todo = TodoItem(context: context)
             todo.id = UUID()
             todo.title = text
             todo.isDone = false
             todo.createdAt = Date()
-            // 截止日：只选日期 → 当天 0 点；开了具体时间 → 日期 + 小时分钟合成
-            if hasDate {
-                let d = LTData.startOfDay(dueDate)
-                if hasTime {
-                    let cal = Calendar.current
-                    let dc = cal.dateComponents([.hour, .minute], from: dueTime)
-                    todo.dueDate = cal.date(bySettingHour: dc.hour ?? 0,
-                                            minute: dc.minute ?? 0,
-                                            second: 0, of: d) ?? d
-                } else {
-                    todo.dueDate = d
-                }
-            } else {
-                todo.dueDate = nil
-            }
-            let n = max(1, repeatEvery)
-            todo.repeatRule = hasRepeat ? "\(repeatUnit):\(n)" : nil
+            todo.dueDate = composedDue
+            todo.repeatRule = rule
             todo.lastDoneDate = nil
-            // 循环结束日：只在「循环开启 + 结束日期开关打开」时写入（只选日期 → 当天 0 点）；
-            // 其余情况一律 nil，表示永不结束
-            todo.repeatEndDate = (hasRepeat && hasRepeatEnd) ? LTData.startOfDay(repeatEndDate) : nil
+            todo.repeatEndDate = end
             LTData.save(context)
             Haptics.success()
             dismiss()

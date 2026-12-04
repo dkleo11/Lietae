@@ -16,9 +16,15 @@ struct SettingsScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hapticsEnabled") private var hapticsEnabled = true
     @AppStorage("themeMode") private var themeMode = "system"
+    /// 当前应用图标选择（与 AppIconScreen 共用同一个 key，根页入口行跟着显示）
+    @AppStorage("appIconChoice") private var appIconChoice = ""
 
     @State private var eventCount = 0
     @State private var planCount = 0
+
+    private var currentIconOption: AppIconOption {
+        AppIconOption.all.first { $0.id == appIconChoice } ?? .default
+    }
 
     var body: some View {
         NavigationStack {
@@ -104,14 +110,14 @@ struct SettingsScreen: View {
                         AppIconScreen()
                     } label: {
                         HStack(spacing: 12) {
-                            Image("AppIconPreview")
+                            Image(currentIconOption.previewImage)
                                 .resizable()
                                 .frame(width: 29, height: 29)
                                 .clipShape(RoundedRectangle(cornerRadius: 7))
                             Text("应用图标")
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text("默认")
+                            Text(currentIconOption.name)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -147,7 +153,11 @@ struct SettingsScreen: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { refreshCounts() }
+            .onAppear {
+                refreshCounts()
+                // 图标入口行跟随系统实际状态（切换后回调可能不回来，不能只信缓存）
+                appIconChoice = AppIconOption.normalize(UIApplication.shared.alternateIconName)
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { refreshCounts() }
             }
@@ -869,17 +879,31 @@ struct AppIconOption: Identifiable {
     let name: String        // 显示名
     let previewImage: String // 资产目录里的预览图名
 
-    static let `default` = AppIconOption(id: "", name: "默认", previewImage: "AppIconPreview")
+    static let `default` = AppIconOption(id: "", name: "玻璃", previewImage: "AppIconPreview")
+    static let minimal = AppIconOption(id: "IconMinimal", name: "极简", previewImage: "AppIconMinimalPreview")
+    static let color = AppIconOption(id: "IconColor", name: "玻璃2", previewImage: "AppIconColorPreview")
+    static let lines = AppIconOption(id: "IconLines", name: "线条", previewImage: "AppIconLinesPreview")
 
-    /// 目前只有默认图标；后续版本在这里追加备选项。
-    static let all: [AppIconOption] = [.default]
+    /// 备选图标清单；新增项见上方说明三步。
+    static let all: [AppIconOption] = [.default, .minimal, .color, .lines]
+
+    /// 系统图标名归一化：已下架的备选名（如旧版 IconGlass）按默认（空串）处理。
+    /// iOS 对未声明的 preferredIconName 本就渲染主图标，UI 口径保持一致。
+    static func normalize(_ raw: String?) -> String {
+        let current = raw ?? ""
+        return all.contains { $0.id == current } ? current : ""
+    }
 }
 
 struct AppIconScreen: View {
-    /// 当前选中的图标（空字符串 = 默认）。切换备选图标成功后写回。
+    /// 当前选中的图标（空字符串 = 默认）。真值是 UIApplication.shared.alternateIconName，
+    /// 这里只是缓存给根页入口行显示用，进入页面时校准。
     @AppStorage("appIconChoice") private var appIconChoice = ""
-    @State private var showChangedToast = false
-    @State private var toastText: String?
+    @State private var errorMessage: String?
+    /// 进行中的切换任务（换目标时先取消旧任务）
+    @State private var iconTask: Task<Void, Never>?
+    /// 正在更换到的目标（驱动「更换中」的转圈与 footer 文案；对勾只跟真值走）
+    @State private var switchingTo: String?
 
     var body: some View {
         List {
@@ -888,7 +912,9 @@ struct AppIconScreen: View {
                     iconRow(option)
                 }
             } footer: {
-                Text("更多图标将在后续版本提供，届时可在此选择更换。")
+                Text(switchingTo == nil
+                     ? "更多图标将在后续版本陆续添加。"
+                     : "正在更换应用图标，完成后自动生效。")
             }
         }
         .readableContent(maxWidth: 640)
@@ -896,16 +922,22 @@ struct AppIconScreen: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("应用图标")
         .navigationBarTitleDisplayMode(.inline)
-        .overlay(alignment: .bottom) {
-            if showChangedToast {
-                toastText.map { toast(text: $0) }
-            }
+        .onAppear { syncFromSystem() }
+        .alert("无法更换图标", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
         }
     }
 
     private func iconRow(_ option: AppIconOption) -> some View {
         Button {
-            select(option)
+            guard appIconChoice != option.id else { return }
+            // Metrodo 同款：点选即时切换（真机上系统还会弹「已更换图标」框）
+            apply(option)
         } label: {
             HStack(spacing: 12) {
                 Image(option.previewImage)
@@ -913,7 +945,7 @@ struct AppIconScreen: View {
                     .frame(width: 60, height: 60)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .overlay(
-                        // 选中态：accent 描边（非通用交互色则用系统蓝）
+                        // 选中态：accent 描边
                         RoundedRectangle(cornerRadius: 14)
                             .strokeBorder(
                                 appIconChoice == option.id ? Color.accentColor : .clear,
@@ -923,7 +955,9 @@ struct AppIconScreen: View {
                 Text(option.name)
                     .foregroundStyle(.primary)
                 Spacer()
-                if appIconChoice == option.id {
+                if switchingTo == option.id {
+                    ProgressView()
+                } else if appIconChoice == option.id {
                     Image(systemName: "checkmark")
                         .foregroundStyle(Color.accentColor)
                 }
@@ -934,41 +968,53 @@ struct AppIconScreen: View {
         .buttonStyle(.plain)
     }
 
-    /// 预留的切换入口：备选图标就位后走 UIApplication.setAlternateIconName；
-    /// 当前只有默认图标，直接记录选择即可。
-    private func select(_ option: AppIconOption) {
-        guard appIconChoice != option.id else { return }
-        let iconName: String? = option.id.isEmpty ? nil : option.id
-        DispatchQueue.main.async {
-            UIApplication.shared.setAlternateIconName(iconName) { error in
-                DispatchQueue.main.async {
-                    if error == nil {
-                        appIconChoice = option.id
-                        showToast(option.name)
-                    }
-                }
-            }
+    /// 以系统实际状态为准校准缓存。setAlternateIconName 的完成回调在部分系统版本上
+    /// 不会回来（模拟器：lsd 生成「已更换图标」框失败后把回调扣住），不能靠它更新界面。
+    private func syncFromSystem() {
+        let current = AppIconOption.normalize(UIApplication.shared.alternateIconName)
+        if appIconChoice != current { appIconChoice = current }
+    }
+
+    /// 真正切换：启动带退避的后台任务，界面状态完全由系统真值驱动。
+    /// - 真机：第一次请求即成功（约 1 秒），系统随后自己弹「已更换图标」框。
+    /// - iOS 26 模拟器：lsd 的弹窗 token 用过一次会长时间卡死，期间请求被系统
+    ///   拒绝（EAGAIN）——退避重试等待窗口恢复，期间目标行显示转圈。
+    /// 成败一律以 UIApplication.shared.alternateIconName 为准，不用完成回调
+    /// （回调可能带弹窗链路的假错误，也可能根本不回来，两种都实测过）。
+    private func apply(_ option: AppIconOption) {
+        iconTask?.cancel()
+        iconTask = Task { @MainActor in
+            await switchIcon(to: option)
         }
     }
 
-    private func toast(text: String) -> some View {
-        Text("已切换为「\(text)」")
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Capsule().fill(.black.opacity(0.75)))
-            .padding(.bottom, 24)
-            .transition(.opacity)
-    }
-
-    private func showToast(_ name: String) {
-        toastText = name
-        withAnimation(.easeIn(duration: 0.15)) { showChangedToast = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-            withAnimation(.easeOut(duration: 0.3)) {
-                showChangedToast = false
-                toastText = nil
+    private func switchIcon(to option: AppIconOption) async {
+        switchingTo = option.id
+        let iconName: String? = option.id.isEmpty ? nil : option.id
+        // 退避间隔：立即一次，随后 15s / 40s（约 1 分钟内出结果）。
+        // 不用 beginBackgroundTask：挂起时无法收尾的系统任务会被 iOS 终止 App。
+        let waits: [UInt64] = [0, 15, 40]
+        for (index, seconds) in waits.enumerated() {
+            if seconds > 0 {
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            }
+            if Task.isCancelled { return }
+            UIApplication.shared.setAlternateIconName(iconName) { _ in }
+            // 请求往返极快，稍等片刻再查真值
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if Task.isCancelled { return }
+            if AppIconOption.normalize(UIApplication.shared.alternateIconName) == option.id {
+                if !Task.isCancelled { switchingTo = nil }
+                syncFromSystem()
+                return
+            }
+            if index == waits.count - 1 {
+                // 全部退避点用尽仍未换上：恢复原选中态并提示
+                if !Task.isCancelled { switchingTo = nil }
+                syncFromSystem()
+                if appIconChoice != option.id {
+                    errorMessage = "图标未能更换，请稍后重试。"
+                }
             }
         }
     }

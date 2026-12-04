@@ -19,8 +19,20 @@ targets:
       path: LT/Info.plist
       properties:
         CFBundleDisplayName: Lietae
-        CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.1"
+        CFBundleVersion: "2"
+        # 备选应用图标：设置 › 应用图标 里可切换（PNG 在 bundle 根，文件名 = 这里的 key）
+        CFBundleIcons:
+          CFBundleAlternateIcons:
+            IconMinimal:
+              CFBundleIconFiles: [IconMinimal]
+              UIPrerenderedIcon: false
+            IconColor:
+              CFBundleIconFiles: [IconColor]
+              UIPrerenderedIcon: false
+            IconLines:
+              CFBundleIconFiles: [IconLines]
+              UIPrerenderedIcon: false
         UILaunchScreen: {}
         # 让「文件」App 的「我的 iPhone」下显示「Lietae」文件夹，
         # 导出的备份 JSON 才能被用户找到（导入时也才能选中）。

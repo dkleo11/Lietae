@@ -30,6 +30,8 @@ struct TimelineScreen: View {
     /// 上一次已知的「今天」：用来判断跨天（App 挂后台过夜后回前台，day 还停在昨天）
     @State private var lastKnownToday = LTData.startOfDay(Date())
     @State private var editorTarget: EditorTarget?
+    /// 长按日卡里的待办 → 编辑（非 nil 时弹待办编辑器）
+    @State private var editingTodo: TodoItem?
     /// 加号弹出的「选分类开始计时」面板
     @State private var showStartPicker = false
     /// 时间线排序：true=正序（0点→24点），false=倒序（24点→0点）
@@ -61,25 +63,34 @@ struct TimelineScreen: View {
         allEvents.first { $0.end == nil }
     }
 
-    /// 当日待办：当天截止的待办（含循环待办今天该做的，勾过的也显示算进度）；
-    /// 按有效截止时刻正序：一次性看 dueDate，循环看本轮 nextDueDate（原 dueDate 日期是旧的，
+    /// 当日待办：当天截止的待办（含循环待办当天该做的，勾过的也显示算进度）；
+    /// 按有效截止时刻正序：一次性看 dueDate，循环看当天那一轮（原 dueDate 日期是旧的，
     /// 直接拿它排序会把旧日期+17:00 排到今天+16:00 前面，与徽标显示对不上）
     private func dayTodos(_ d: Date) -> [TodoItem] {
+        let today = isToday(d)
+        let past = !today && d < LTData.startOfDay(Date())
+        let dayEnd = LTData.addDays(d, 1)
         let list = allTodos.filter { t in
             if t.repeatRule == nil {
                 guard let due = t.dueDate else { return false }
                 return LTData.isSameDay(due, d)
             }
-            // 循环待办：只在「今天」显示（历史日不回溯）
-            guard isToday(d) else { return false }
-            if t.doneThisRound { return true }
-            // 已越过循环结束日：不再出现在当日待办（本轮已勾过的由上一行保留完成态）
-            if t.isRepeatEnded { return false }
-            guard let next = t.nextDueDate else { return false }
-            return next <= LTData.addDays(d, 1)
+            if today {
+                // 今天：本轮已勾的保留完成态算进度；已越过循环结束日的不再出现
+                if t.doneThisRound { return true }
+                if t.isRepeatEnded { return false }
+                guard let next = t.nextDueDate else { return false }
+                return next <= dayEnd
+            }
+            if past {
+                // 历史日：只显示当天勾过的那一轮（只存最近一次完成时刻，更早的无法回溯）
+                return t.isDone(on: d)
+            }
+            // 未来日：按周期序列推算，哪天有一轮就画在哪天（12.4 起每 3 天 → 12.7 也出现）
+            return t.repeatOccurrence(on: d) != nil
         }
         return list.sorted { a, b in
-            let ea = effectiveDue(a), eb = effectiveDue(b)
+            let ea = effectiveDue(a, day: d), eb = effectiveDue(b, day: d)
             // 带具体时刻的在前（按时刻正序）；无时刻的按创建先后排后
             if ea.0 != eb.0 { return ea.0 }
             if ea.0 { return ea.1 < eb.1 }
@@ -87,9 +98,10 @@ struct TimelineScreen: View {
         }
     }
 
-    /// 有效截止（是否带时刻, 时刻）：一次性看 dueDate；循环看本轮 nextDueDate
-    private func effectiveDue(_ t: TodoItem) -> (Bool, Date) {
-        if let due = t.effectiveDue {
+    /// 有效截止（是否带时刻, 时刻）：一次性看 dueDate；循环看当天那一轮，没有则看本轮 nextDueDate
+    private func effectiveDue(_ t: TodoItem, day: Date) -> (Bool, Date) {
+        let due = t.repeatRule == nil ? t.effectiveDue : (t.repeatOccurrence(on: day) ?? t.effectiveDue)
+        if let due {
             return (due != LTData.startOfDay(due), due)
         }
         return (false, t.createdAt ?? .distantPast)
@@ -251,6 +263,9 @@ struct TimelineScreen: View {
                 }
                 .presentationDetents([.medium, .large])
             }
+            .sheet(item: $editingTodo) { todo in
+                TodoEditor(todo: todo)
+            }
         }
     }
 
@@ -309,17 +324,18 @@ struct TimelineScreen: View {
 
     // MARK: - 当日待办卡
 
-    /// 当天截止的待办 + 完成进度（点行切换完成状态）
+    /// 当天截止的待办 + 完成进度（点行切换完成状态；非今天的日卡只读，长按可编辑）
     @ViewBuilder
     private func dayTodoCard(_ d: Date) -> some View {
         let todos = dayTodos(d)
         if !todos.isEmpty {
-            let done = todos.filter { $0.isDone || $0.doneThisRound }.count
+            let today = isToday(d)
+            let done = todos.filter { $0.isDone(on: d) }.count
             let visible = Array(todos.prefix(8))
             let remaining = todos.count - visible.count
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(isToday(d) ? "今日待办" : "当日待办")
+                    Text(today ? "今日待办" : "当日待办")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -328,9 +344,11 @@ struct TimelineScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(visible) { todo in
-                    TodoRow(todo: todo, showsDue: false)
+                    TodoRow(todo: todo, showsDue: false, doneOverride: today ? nil : todo.isDone(on: d), onEdit: { editingTodo = todo })
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            // 点行勾选只对今天有意义：未来/历史日卡上勾的是「今天这一轮」，不算
+                            guard today else { return }
                             withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) {
                                 todo.toggleDone()
                                 LTData.save(context)
@@ -340,6 +358,9 @@ struct TimelineScreen: View {
                             if todo.repeatRule == nil, EventKitSync.shared.autoSync {
                                 Task { await EventKitSync.shared.pushTodo(todo) }
                             }
+                        }
+                        .contextMenu {
+                            Button { editingTodo = todo } label: { Label("编辑", systemImage: "pencil") }
                         }
                 }
                 if remaining > 0 {
