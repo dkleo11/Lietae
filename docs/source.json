@@ -4,7 +4,7 @@
   "subtitle": "时间记录与计划",
   "description": "Lietae 官方软件源。Lietae 是一款时间记录与计划管理应用，以年、月、周、日四级计划体系为核心，结合轻量的时间记录与统计功能。",
   "website": "https://github.com/dkleo11/Lietae",
-  "iconURL": "https://dkleo11.github.io/Lietae/icon.png",
+  "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
   "tintColor": "#3B82F6",
   "featuredApps": [
     "com.leo.shiji"
@@ -16,7 +16,7 @@
       "developerName": "dkleo11",
       "subtitle": "四级计划与时间记录",
       "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、时间轴对照、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• 隐私：不包含任何遥测或第三方网络请求，所有数据默认仅存储在设备本地。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
-      "iconURL": "https://dkleo11.github.io/Lietae/icon.png",
+      "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
       "tintColor": "#3B82F6",
       "category": "lifestyle",
       "appPermissions": {
@@ -73,6 +73,15 @@
         ]
       },
       "versions": [
+        {
+          "version": "1.2",
+          "buildVersion": "3",
+          "date": "2026-12-04",
+          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.2/Lietae-1.2.ipa",
+          "size": 3423449,
+          "localizedDescription": "修复时间线记录较多时首页白屏和卡顿：改为从数据库按日读取当天记录，避免反复扫描全部历史。更新应用主图标为彩色玻璃图标。",
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.1",
           "buildVersion": "2",

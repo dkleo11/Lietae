@@ -1,10 +1,15 @@
+import CoreData
 import SwiftUI
 
 struct TimelineScreen: View {
     @Environment(\.managedObjectContext) private var context
     @Environment(\.scenePhase) private var scenePhase
-    @FetchRequest(sortDescriptors: [NSSortDescriptor(key: "start", ascending: false)], animation: .default)
-    private var allEvents: FetchedResults<TimeEvent>
+    @FetchRequest(
+        sortDescriptors: [NSSortDescriptor(key: "start", ascending: false)],
+        predicate: NSPredicate(format: "end == nil"),
+        animation: .default
+    )
+    private var runningEvents: FetchedResults<TimeEvent>
     @FetchRequest(sortDescriptors: [NSSortDescriptor(key: "order", ascending: true)])
     private var categories: FetchedResults<TimeCategory>
     @FetchRequest(sortDescriptors: [
@@ -45,22 +50,13 @@ struct TimelineScreen: View {
     /// regular（iPad 侧栏）走双栏；compact（iPhone）保持单列
     @Environment(\.horizontalSizeClass) private var hSize
 
-    private func dayEvents(_ d: Date) -> [TimeEvent] {
-        // 与当天有交集的记录（含跨零点事件的后半段），按开始时间排序（方向由 ascending 控制）
-        let dayStart = d
-        let dayEnd = LTData.addDays(dayStart, 1)
-        let list = allEvents
-            .filter { e in
-                guard let s = e.start else { return false }
-                let end = e.end ?? s
-                return s < dayEnd && (e.end == nil || end >= dayStart)
-            }
-            .sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) }
-        return ascending ? list : list.reversed()
+    private func dayEvents(_ events: [TimeEvent]) -> [TimeEvent] {
+        // events 已由 TimelineDayEventQuery 按开始时间升序从 Core Data 取出。
+        return ascending ? events : Array(events.reversed())
     }
 
     private var running: TimeEvent? {
-        allEvents.first { $0.end == nil }
+        runningEvents.first
     }
 
     /// 当日待办：当天截止的待办（含循环待办当天该做的，勾过的也显示算进度）；
@@ -179,22 +175,24 @@ struct TimelineScreen: View {
 
     /// 一页 = 一天的完整内容（正在记录卡 / 计划要点 / 当日待办 / 开始入口 / 色块条 / 流水）
     private func dayPage(_ d: Date) -> some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                if let r = running {
-                    RunningCard(event: r, onStop: stopAndPick)
+        TimelineDayEventQuery(day: d) { events in
+            ScrollView {
+                VStack(spacing: 14) {
+                    if let r = running {
+                        RunningCard(event: r, onStop: stopAndPick)
+                    }
+                    dayPlanCard(d)
+                    dayTodoCard(d)
+                    if hSize == .regular {
+                        wideColumns(d, events: events)
+                    } else {
+                        compactContent(d, events: events)
+                    }
                 }
-                dayPlanCard(d)
-                dayTodoCard(d)
-                if hSize == .regular {
-                    wideColumns(d)
-                } else {
-                    compactContent(d)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .floatingTabCompensation(140, regular: 24)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .floatingTabCompensation(140, regular: 24)
         }
     }
 
@@ -383,25 +381,25 @@ struct TimelineScreen: View {
 
     /// iPad（regular）：周条与「正在记录」卡已横贯页顶，这里排下方双栏。
     /// 左栏 38% = 开始/结束入口 + 24h 色块条；右栏 62% = 记录流水（含未记录段与补录）
-    private func wideColumns(_ d: Date) -> some View {
+    private func wideColumns(_ d: Date, events: [TimeEvent]) -> some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 14) {
                 startControl(d)
-                blockBar(d)
+                blockBar(d, events: events)
             }
             .containerRelativeFrame(.horizontal) { width, _ in width * 0.38 }
 
-            flowList(d)
+            flowList(d, events: events)
                 .readableContent(maxWidth: 640)
         }
     }
 
     /// iPhone（compact）：单列
     @ViewBuilder
-    private func compactContent(_ d: Date) -> some View {
+    private func compactContent(_ d: Date, events: [TimeEvent]) -> some View {
         startControl(d)
-        blockBar(d)
-        flowList(d)
+        blockBar(d, events: events)
+        flowList(d, events: events)
     }
 
     // MARK: - 周视图条（一整周：周一→周日）
@@ -587,24 +585,24 @@ struct TimelineScreen: View {
 
     // MARK: - 时间块条
 
-    private func blockBar(_ d: Date) -> some View {
+    private func blockBar(_ d: Date, events: [TimeEvent]) -> some View {
         // 今天：色块条要随时间走——计时中的色块宽度、以及「此刻」指示线，
         // 原来只在生成视图那一刻算一次，会停在开始计时的位置不动。
         Group {
             if isToday(d) {
                 TimelineView(.periodic(from: .now, by: 2)) { ctx in
-                    blockBarContent(d, now: ctx.date)
+                    blockBarContent(d, now: ctx.date, events: events)
                 }
             } else {
-                blockBarContent(d, now: nil)
+                blockBarContent(d, now: nil, events: events)
             }
         }
     }
 
-    private func blockBarContent(_ d: Date, now: Date?) -> some View {
+    private func blockBarContent(_ d: Date, now: Date?, events: [TimeEvent]) -> some View {
         // 跨零点事件按当天边界裁剪，色块不会画出 24h 条外
         let dayEnd = LTData.addDays(d, 1)
-        let items = dayEvents(d).map { e in
+        let items = dayEvents(events).map { e in
             let s = max(e.start ?? Date(), d)
             let enRaw = e.end ?? (now ?? dayEnd)
             let en = min(enRaw, dayEnd)
@@ -630,8 +628,8 @@ struct TimelineScreen: View {
 
     // MARK: - 流水列表
 
-    private func flowList(_ d: Date) -> some View {
-        let entries = flowEntries(d)
+    private func flowList(_ d: Date, events: [TimeEvent]) -> some View {
+        let entries = flowEntries(d, events: events)
         if entries.isEmpty {
             return AnyView(
                 VStack(spacing: 10) {
@@ -691,13 +689,14 @@ struct TimelineScreen: View {
     /// 一律展示为「未记录」并可直接补录。
     /// 注意：dayEvents 的方向由 ascending 决定，旧写法直接沿它遍历判空档，
     /// 倒序时空档判断全部失效（整段未记录消失）；这里先还原升序构建、最后统一反转。
-    private func flowEntries(_ d: Date) -> [FlowEntry] {
+    private func flowEntries(_ d: Date, events: [TimeEvent]) -> [FlowEntry] {
         // 未来日：时间还没到，不铺「未记录」段，只列已有记录
         if d > LTData.startOfDay(Date()) {
-            return dayEvents(d).map { .event($0) }
+            return dayEvents(events).map { .event($0) }
         }
 
-        let ordered = ascending ? Array(dayEvents(d)) : Array(dayEvents(d).reversed())
+        // 查询结果本身升序；构造空档时统一使用升序，最终再按用户偏好反转。
+        let ordered = events
         let dayEnd = LTData.addDays(d, 1)
 
         var entries: [FlowEntry] = []
@@ -718,6 +717,31 @@ struct TimelineScreen: View {
             entries.append(.gap(start: cursor, end: tailEnd, open: isToday(d)))
         }
         return ascending ? entries : Array(entries.reversed())
+    }
+}
+
+/// 每个懒加载日期页只从 Core Data 读取与该日有交集的记录。
+/// 避免时间线首页在 SwiftUI 每次布局时反复遍历整个历史记录库。
+private struct TimelineDayEventQuery<Content: View>: View {
+    @FetchRequest private var events: FetchedResults<TimeEvent>
+    private let content: ([TimeEvent]) -> Content
+
+    init(day: Date, @ViewBuilder content: @escaping ([TimeEvent]) -> Content) {
+        let dayEnd = LTData.addDays(day, 1)
+        let request = NSFetchRequest<TimeEvent>(entityName: "TimeEvent")
+        request.sortDescriptors = [NSSortDescriptor(key: "start", ascending: true)]
+        // 同一条件沿用原有 dayEvents 语义：跨日记录保留；进行中的记录也保留。
+        request.predicate = NSPredicate(
+            format: "start < %@ AND (end == nil OR end >= %@)",
+            dayEnd as NSDate,
+            day as NSDate
+        )
+        _events = FetchRequest(fetchRequest: request, animation: .default)
+        self.content = content
+    }
+
+    var body: some View {
+        content(Array(events))
     }
 }
 
