@@ -19,6 +19,13 @@
             "iconURL": "https://dkleo11.github.io/Lietae/icon.png",
             "tintColor": "#3B82F6",
             "category": "lifestyle",
+            "appPermissions": {
+                "entitlements": [],
+                "privacy": {
+                    "NSCalendarsFullAccessUsageDescription": "同步读取系统日历事件并导出时间记录到日历",
+                    "NSRemindersFullAccessUsageDescription": "同步读取系统提醒事项并导出待办到提醒事项"
+                }
+            },
             "screenshots": {
                 "iphone": [
                     {
