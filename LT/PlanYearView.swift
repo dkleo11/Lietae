@@ -159,7 +159,10 @@ struct PlanYearView: View {
 
     private var todayCallout: some View {
         HStack(spacing: 8) {
-            Text("⏰")
+            // 原来这里是 ⏰ emoji，部分系统字体下渲染成缺字方框，改用同色 SF Symbol
+            Image(systemName: "calendar")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Color.accentColor)
             Text("今天")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Color.accentColor)

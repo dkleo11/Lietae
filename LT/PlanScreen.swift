@@ -322,7 +322,7 @@ struct MonthBoard: View {
     // MARK: - 周入口
 
     private var weekChips: some View {
-        SectionCard(title: "周计划") {
+        SectionCard(title: "周计划", systemImage: "calendar.badge.clock") {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(weekMondays, id: \.self) { monday in
@@ -358,7 +358,7 @@ struct MonthBoard: View {
     // MARK: - 月计划 / 月总结
 
     private var monthPlanCard: some View {
-        SectionCard(title: "📋 月计划") {
+        SectionCard(title: "月计划", systemImage: "list.bullet.clipboard") {
             PeriodNoteEditor(
                 anchor: month,
                 scope: "month-plan",
@@ -369,7 +369,7 @@ struct MonthBoard: View {
     }
 
     private var monthSummaryCard: some View {
-        SectionCard(title: "📝 本月总结") {
+        SectionCard(title: "本月总结", systemImage: "square.and.pencil") {
             PeriodNoteEditor(
                 anchor: month,
                 scope: "month-summary",

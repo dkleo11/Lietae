@@ -27,9 +27,25 @@ final class LTAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        stabilizeLegacyTabBarAppearance()
         UNUserNotificationCenter.current().delegate = self
         NotificationService.shared.start(context: PersistenceController.shared.container.viewContext)
         return true
+    }
+
+    /// iOS 26 以下的 tab bar 用 scrollEdgeAppearance（透明背景）渲染「内容停在顶部」的状态。
+    /// 时间线页外层是横向分页 ScrollView，纵向偏移恒在顶部 → tab bar 时常透明、页面背景直接透到底栏；
+    /// 其他页用 List（纵向滚动）滚动后自然切回模糊背景，所以问题只在时间线页明显。
+    /// 修法：把 scrollEdgeAppearance 与 standardAppearance 统一成系统默认模糊背景，任何滚动状态都不透明。
+    /// iOS 26 的浮动液态玻璃 tab bar 由系统管理，不在此列，保持原样。
+    private func stabilizeLegacyTabBarAppearance() {
+        if #unavailable(iOS 26.0) {
+            let appearance = UITabBarAppearance()
+            appearance.configureWithDefaultBackground()
+            let bar = UITabBar.appearance()
+            bar.standardAppearance = appearance
+            bar.scrollEdgeAppearance = appearance
+        }
     }
 
     /// App 在前台时不弹横幅：正在看 App 的人不需要系统再打断一次

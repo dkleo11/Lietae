@@ -197,7 +197,9 @@ private struct WeekBoard: View {
     private func preview(on date: Date) -> [PlanItem] {
         let sorted = items(on: date).sorted { a, b in
             if a.isDone != b.isDone { return !a.isDone }
-            if a.hour != b.hour { return a.hour < b.hour }
+            if a.startMinuteResolved != b.startMinuteResolved {
+                return a.startMinuteResolved < b.startMinuteResolved
+            }
             return a.text < b.text
         }
         return Array(sorted.prefix(2))
@@ -252,6 +254,11 @@ private struct WeekBoard: View {
                                         HStack(spacing: 4) {
                                             Text("·")
                                                 .foregroundStyle(p.isDone ? .tertiary : .secondary)
+                                            if p.isScheduled {
+                                                Text(Fmt.minuteLabel(p.startMinuteResolved))
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
                                             Text(p.text)
                                                 .font(.footnote)
                                                 .foregroundStyle(p.isDone ? .secondary : .primary)

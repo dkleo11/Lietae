@@ -181,24 +181,26 @@ final class NotificationService {
                 NotifyKey.untimedPlanMinutes, default: NotifyDefaults.untimedPlanMinutes
             )
 
-            // 排了时间的：同一天同一小时合并成一条通知
-            var timedSlots: [String: (day: Date, hour: Int, fire: Date, texts: [String])] = [:]
+            // 排了时间的：同一分钟合并成一条通知（分钟级；旧数据只有整点，按 startMinuteResolved 兜底）
+            var timedSlots: [String: (day: Date, minute: Int, fire: Date, texts: [String])] = [:]
             // 没排时间的：按天收集，到设定时间发一条汇总
             var untimedDays: [Date: [String]] = [:]
 
             for p in plans {
                 guard let date = p.date else { continue }
                 let day = LTData.startOfDay(date)
+                let startMinute = p.startMinuteResolved          // -1 = 未排时段
+                let minuteOfDay = startMinute >= 0 ? startMinute : untimedMinutes
                 guard let fire = cal.date(
-                    bySettingHour: p.hour >= 0 ? Int(p.hour) : untimedMinutes / 60,
-                    minute: p.hour >= 0 ? 0 : untimedMinutes % 60,
+                    bySettingHour: minuteOfDay / 60,
+                    minute: minuteOfDay % 60,
                     second: 0,
                     of: day
                 ), fire > now else { continue }
 
-                if p.hour >= 0 {
-                    let key = Self.dayKey(day) + "-h" + String(p.hour)
-                    var slot = timedSlots[key] ?? (day, Int(p.hour), fire, [])
+                if startMinute >= 0 {
+                    let key = Self.dayKey(day) + "-m" + String(startMinute)
+                    var slot = timedSlots[key] ?? (day, startMinute, fire, [])
                     slot.texts.append(p.text)
                     timedSlots[key] = slot
                 } else {
@@ -211,7 +213,7 @@ final class NotificationService {
                 candidates.append(Candidate(
                     id: prefix + "plan." + key,
                     title: "日计划提醒",
-                    body: "\(Fmt.hourLabel(slot.hour)) · \(Self.summarize(slot.texts))",
+                    body: "\(Fmt.minuteLabel(slot.minute)) · \(Self.summarize(slot.texts))",
                     thread: "lt.plan",
                     userInfo: ["target": "plan-day", "day": slot.day.timeIntervalSince1970],
                     fireDate: slot.fire,

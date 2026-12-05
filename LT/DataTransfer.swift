@@ -80,6 +80,9 @@ struct BackupPlanItem: Codable {
     var text: String
     var isDone: Bool
     var hour: Int
+    /// 分钟级时段（v2 起）：旧备份没有 → 解码为 nil，导入时按 hour 兜底
+    var startMinute: Int? = nil
+    var endMinute: Int? = nil
     var updatedAt: Date?
 }
 
@@ -191,6 +194,8 @@ enum DataTransfer {
                     text: $0.text,
                     isDone: $0.isDone,
                     hour: Int($0.hour),
+                    startMinute: $0.startMinute >= 0 ? Int($0.startMinute) : nil,
+                    endMinute: $0.endMinute >= 0 ? Int($0.endMinute) : nil,
                     updatedAt: $0.updatedAt
                 )
             },
@@ -332,6 +337,16 @@ enum DataTransfer {
             p.text = b.text
             p.isDone = b.isDone
             p.hour = Int16(clamping: b.hour)
+            // 旧备份无分钟字段：按整数小时补全时段，避免时间轴丢失旧计划
+            if let sm = b.startMinute {
+                let s = max(0, min(1435, sm))
+                p.startMinute = Int16(clamping: s)
+                p.endMinute = Int16(clamping: min(1440, max(s + 5, b.endMinute ?? s + 60)))
+                p.hour = Int16(clamping: s / 60)
+            } else {
+                p.startMinute = b.hour >= 0 ? Int16(clamping: b.hour * 60) : -1
+                p.endMinute = b.hour >= 0 ? Int16(clamping: min(1440, b.hour * 60 + 60)) : -1
+            }
             p.updatedAt = b.updatedAt ?? Date()
         }
 

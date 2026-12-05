@@ -132,8 +132,51 @@ extension PlanItem {
     @NSManaged var date: Date?
     @NSManaged var text: String
     @NSManaged var isDone: Bool
-    /// 安排到哪个小时（6…23），-1 = 未安排具体时间
+    /// 安排到哪个小时（0…23），-1 = 未安排具体时间；由 startMinute 派生双写，供通知/备份/云同步等旧口径使用
     @NSManaged var hour: Int16
+    /// 开始时刻（当天 0 点起的分钟数，0…1439），-1 = 未安排具体时间。
+    /// 分钟级时间轴用它精确定位计划块；旧数据只有 hour，读取走 startMinuteResolved 兜底。
+    @NSManaged var startMinute: Int16
+    /// 结束时刻（当天 0 点起的分钟数，startMinute+5…1440），-1 = 未安排具体时间
+    @NSManaged var endMinute: Int16
+
+    /// 兼容旧数据的开始分钟：没有 startMinute 时按整数小时兜底
+    var startMinuteResolved: Int {
+        if startMinute >= 0 { return Int(startMinute) }
+        if hour >= 0 { return Int(hour) * 60 }
+        return -1
+    }
+
+    /// 兼容旧数据的结束分钟：默认一小时，至少 5 分钟
+    var endMinuteResolved: Int {
+        if startMinute >= 0 {
+            let s = Int(startMinute)
+            // startMinute 极端值 1439 时 s+5 会越过 1440，外层必须再夹一次
+            return min(1440, max(s + 5, Int(max(0, endMinute))))
+        }
+        if hour >= 0 { return min(1440, Int(hour) * 60 + 60) }
+        return -1
+    }
+
+    /// 是否安排了具体时段（分钟级）
+    var isScheduled: Bool { startMinuteResolved >= 0 }
+
+    /// 统一写入时段：同时维护 hour（整数小时）保持旧口径可用
+    func setSchedule(startMinute sm: Int, endMinute em: Int) {
+        // startMinute 上限 1435：s+5 才能不越过 1440（曾允许 1439 → 写入 endMinute=1444 的越界数据）
+        let s = max(0, min(1435, sm))
+        let e = max(s + 5, min(1440, em))
+        startMinute = Int16(s)
+        endMinute = Int16(e)
+        hour = Int16(s / 60)
+    }
+
+    /// 清回「未安排时段」
+    func clearSchedule() {
+        startMinute = -1
+        endMinute = -1
+        hour = -1
+    }
 
     convenience init(context: NSManagedObjectContext) {
         let entity = NSEntityDescription.entity(forEntityName: "PlanItem", in: context)!
@@ -143,6 +186,8 @@ extension PlanItem {
         text = ""
         isDone = false
         hour = -1
+        startMinute = -1
+        endMinute = -1
     }
 }
 
@@ -431,6 +476,9 @@ enum LTModel {
             attr("text", .stringAttributeType, defaultValue: ""),
             attr("isDone", .booleanAttributeType, defaultValue: false),
             attr("hour", .integer16AttributeType, defaultValue: -1),
+            // 分钟级时段（默认 -1 = 未排）：轻量迁移补列，旧数据读取走 hour 兜底
+            attr("startMinute", .integer16AttributeType, defaultValue: -1),
+            attr("endMinute", .integer16AttributeType, defaultValue: -1),
         ]
 
         let todo = NSEntityDescription()

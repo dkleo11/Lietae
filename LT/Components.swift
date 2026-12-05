@@ -118,6 +118,17 @@ enum Fmt {
         String(format: "%02d:00", hour)
     }
 
+    /// 当天 0 点起的分钟数 → 「14:05」（1440 显示为 24:00）
+    static func minuteLabel(_ minute: Int) -> String {
+        let m = max(0, min(1440, minute))
+        return String(format: "%02d:%02d", m / 60, m % 60)
+    }
+
+    /// 分钟区间 → 「14:05–15:30」
+    static func minuteRange(_ start: Int, _ end: Int) -> String {
+        "\(minuteLabel(start))–\(minuteLabel(end))"
+    }
+
     /// 目标时长 → 「8 小时」
     static func target(_ seconds: TimeInterval) -> String {
         seconds <= 0 ? "未设目标" : duration(seconds)
@@ -275,23 +286,33 @@ struct TargetRow: View {
 
 // MARK: - 卡片容器
 
+/// `systemImage` 可选：给了就在标题前渲染一个同色的 SF Symbol。
+/// 标题里的 emoji（📋 / 📝）在部分系统字体下会渲染成缺字方框，所以标题图标统一走 SF Symbol。
 struct SectionCard<Content: View>: View {
     let title: String?
+    let systemImage: String?
     let content: Content
 
-    init(title: String? = nil, @ViewBuilder content: () -> Content) {
+    init(title: String? = nil, systemImage: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.systemImage = systemImage
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let title {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
+                HStack(spacing: 5) {
+                    if let systemImage {
+                        Image(systemName: systemImage)
+                            .imageScale(.medium)
+                    }
+                    Text(title)
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
             }
             content
                 .padding(.horizontal, 14)

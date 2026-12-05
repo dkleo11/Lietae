@@ -25,7 +25,9 @@ struct TodoScreen: View {
             if t.repeatRule != nil { return t.isDueForList }
             guard !t.isDone else { return false }
             guard let due = t.dueDate else { return true }   // 无日期 = 随时可做
-            return due <= now                              // 今天/逾期才出现，未来日期不挤列表
+            // 按整日比较：今天晚些时候的具体时刻也算「今天」，新建时不会因为时间还没到就从列表消失；
+            // 未来日期（明天及以后）仍不挤列表
+            return LTData.startOfDay(due) <= LTData.startOfDay(now)
         }
     }
 

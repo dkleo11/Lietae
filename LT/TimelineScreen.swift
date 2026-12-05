@@ -269,7 +269,7 @@ struct TimelineScreen: View {
 
     // MARK: - 当天「日计划要点」（来自「计划」页的日页）
 
-    /// 选中这天在「计划」页写的日计划要点：排了小时的按时刻在前，未排时段（hour = -1）的排后面
+    /// 选中这天在「计划」页写的日计划要点：排了时段的按时刻在前，未排时段的排后面
     private func dayPlans(_ d: Date) -> [PlanItem] {
         allPlans
             .filter { p in
@@ -277,10 +277,13 @@ struct TimelineScreen: View {
                 return LTData.isSameDay(pd, d)
             }
             .sorted { a, b in
-                let aScheduled = a.hour >= 0
-                let bScheduled = b.hour >= 0
+                let aScheduled = a.isScheduled
+                let bScheduled = b.isScheduled
                 if aScheduled != bScheduled { return aScheduled }
-                return a.hour < b.hour
+                if a.startMinuteResolved != b.startMinuteResolved {
+                    return a.startMinuteResolved < b.startMinuteResolved
+                }
+                return a.text < b.text
             }
     }
 
@@ -302,7 +305,7 @@ struct TimelineScreen: View {
                 }
                 ForEach(points.prefix(6)) { p in
                     // 只读展示：长按菜单保留「标记完成」，不出现「安排时间」（时间线没有排时段面板）
-                    PlanPointRow(item: p, showsHour: p.hour >= 0, allowsSchedule: false, onSchedule: {})
+                    PlanPointRow(item: p, showsHour: p.isScheduled, allowsSchedule: false, onSchedule: {})
                 }
                 if points.count > 6 {
                     Text("还有 \(points.count - 6) 条，可在「计划」页查看")

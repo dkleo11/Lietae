@@ -14,6 +14,11 @@ struct PlanDayView: View {
     @Environment(\.managedObjectContext) private var context
     @Environment(\.horizontalSizeClass) private var hSize
     @FetchRequest private var items: FetchedResults<PlanItem>
+    /// 当天带具体时刻的提醒事项（待办）：时间轴里以黄色块显示。
+    /// date 是 let 参数、不是 @State，所以 predicate 可以按天绑定：
+    /// 只取「循环待办 + 当天到期的一次性待办」，避免 body 热路径遍历全库待办（白屏事故的教训）。
+    @FetchRequest
+    private var allTodos: FetchedResults<TodoItem>
 
     @State private var newPoint = ""
     @State private var note: DailyNote?
@@ -23,24 +28,36 @@ struct PlanDayView: View {
     @State private var dayEvents: [TimeEvent] = []
     @State private var loaded = false
     @State private var eventTarget: EditorTarget?
-    @State private var hourTarget: HourPlanTarget?
+    @State private var planEditorTarget: PlanEditorTarget?
+    /// 时间轴上点黄色待办块 → 编辑这条提醒事项
+    @State private var editingTodo: TodoItem?
     @State private var scrollTimelineRequest = 0
-    /// 今日实时渲染源：计时中的「已记 / 未记录 / 覆盖率 / 小时条」必须随时间走。
+    /// 今日实时渲染源：计时中的「已记 / 未记录 / 覆盖率 / 当前时刻线」必须随时间走。
     /// 只触发 body 重算，不写库；2 秒一刷，肉眼是连续增长。
     @State private var now = Date()
     private let liveTicker = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
-    /// 非 TimeEvent 的原地修改（如计划要点勾选）也要重绘本页的聚合视图
+    /// 非 TimeEvent 的原地修改（如计划要点勾选、拖动改时间）也要重绘本页的聚合视图
     @State private var rowRefresh = 0
 
     init(date: Date) {
         self.date = date
         let d = LTData.startOfDay(date)
+        let dayEnd = LTData.addDays(d, 1)
         _items = FetchRequest(
             sortDescriptors: [
                 NSSortDescriptor(key: "hour", ascending: true),
                 NSSortDescriptor(key: "text", ascending: true),
             ],
-            predicate: NSPredicate(format: "date == %@", d as NSDate)
+            predicate: NSPredicate(format: "date >= %@ AND date < %@", d as NSDate, dayEnd as NSDate)
+        )
+        // 时间轴只用到「循环待办（任意一天都可能有一轮）+ 当天到期的一次性待办」，
+        // 在 SQL 层先筛掉绝大部分无关待办；timedTodos 里再按时刻/完成态精确过滤
+        _allTodos = FetchRequest(
+            sortDescriptors: [NSSortDescriptor(key: "createdAt", ascending: true)],
+            predicate: NSPredicate(
+                format: "repeatRule != nil OR (dueDate >= %@ AND dueDate < %@)",
+                d as NSDate, dayEnd as NSDate
+            )
         )
     }
 
@@ -57,13 +74,10 @@ struct PlanDayView: View {
     }
 
     private var unscheduledItems: [PlanItem] {
-        items.filter { $0.hour < 0 }
+        // 口径统一走 isScheduled：只有 startMinute 与 hour 都为 -1 才算未排时段，
+        // 避免同步/导入产生 hour 与 startMinute 不一致时，同一条计划在未排列表与时间轴重复出现
+        items.filter { !$0.isScheduled }
     }
-
-    /// 时间轴的时段：全天 0–23 点。没有记录的小时也保留位置（行内展示「未记录」），
-    /// 这样时间轴始终是完整的一天，未记录的时间不会被裁掉（原实现固定 6–23 点，
-    /// 0–5 点等无数据的小时整行缺失）。
-    private var axisHours: [Int] { Array(0...23) }
 
     // MARK: - 顶部摘要
 
@@ -78,6 +92,44 @@ struct PlanDayView: View {
     }
 
     private var coveragePercent: Int { Int((coverage * 100).rounded()) }
+
+    /// 新建计划块的默认起点：9 点起第一个空闲整点，全忙则回到 9 点
+    private var suggestedStartMinute: Int {
+        let scheduled = items.filter { $0.isScheduled }
+        for hour in 9...23 {
+            let start = hour * 60
+            let end = start + 60
+            let busy = scheduled.contains {
+                $0.startMinuteResolved < end && $0.endMinuteResolved > start
+            }
+            if !busy { return start }
+        }
+        return 9 * 60
+    }
+
+    /// 当天带具体时刻的提醒事项：一次性看 dueDate、循环看当天那一轮；
+    /// 只取未完成的（完成后从时间轴消失），00:00 视为「只选了日期」不算具体时刻。
+    private var timedTodos: [TimedTodo] {
+        allTodos.compactMap { t in
+            if t.repeatRule == nil {
+                guard !t.isDone, let due = t.dueDate, LTData.isSameDay(due, date) else { return nil }
+                guard let m = Self.timedMinute(of: due) else { return nil }
+                return TimedTodo(todo: t, minute: m)
+            }
+            // 循环待办：当天这一轮、本轮未勾、循环未结束
+            guard !t.doneThisRound, !t.isRepeatEnded,
+                  let occ = t.repeatOccurrence(on: date),
+                  let m = Self.timedMinute(of: occ) else { return nil }
+            return TimedTodo(todo: t, minute: m)
+        }
+    }
+
+    /// 时刻 → 当天分钟数；0 点整（只选日期）返回 nil
+    private static func timedMinute(of date: Date) -> Int? {
+        let c = LTData.iso.dateComponents([.hour, .minute], from: date)
+        let m = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+        return m == 0 ? nil : m
+    }
 
     var body: some View {
         Group {
@@ -102,29 +154,34 @@ struct PlanDayView: View {
         .sheet(item: $eventTarget) { t in
             EventEditor(target: t)
         }
-        .sheet(item: $hourTarget) { t in
-            HourPlanEditor(target: t)
+        .sheet(item: $planEditorTarget) { t in
+            PlanBlockEditor(target: t)
+        }
+        .sheet(item: $editingTodo) { t in
+            TodoEditor(todo: t)
         }
         .onReceive(liveTicker) { _ in
             if isToday { now = Date() }
         }
         .onReceive(NotificationCenter.default.publisher(
-            for: .NSManagedObjectContextObjectsDidChange, object: context)) { note in
+            for: .NSManagedObjectContextObjectsDidChange, object: context)) { change in
             // 本页的 dayEvents 是 onAppear 手动取的数组，新增/编辑/删除记录后
             // 「时间轴」和「今日时间」不会自动重拉——这里只对 TimeEvent 的增删改重取
             let keys = [NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey]
             var timeEventTouched = false
-            var anyTouched = false
+            var boardInputTouched = false
             for key in keys {
-                guard let set = note.userInfo?[key] as? NSSet else { continue }
+                guard let set = change.userInfo?[key] as? NSSet else { continue }
                 let objs = set.allObjects
-                if !objs.isEmpty { anyTouched = true }
                 if objs.contains(where: { $0 is TimeEvent }) { timeEventTouched = true }
+                // 只有计划/待办的原地修改才需要重算时间轴分道；
+                // 日志等其它对象的 save（每个字符都会触发）不再引起整页重算
+                if objs.contains(where: { $0 is PlanItem || $0 is TodoItem }) { boardInputTouched = true }
             }
             if timeEventTouched {
                 reloadEvents()
-            } else if anyTouched {
-                rowRefresh &+= 1   // 计划要点勾选等原地修改：重绘小时条/计数
+            } else if boardInputTouched {
+                rowRefresh &+= 1   // 计划要点勾选、拖动改时间等原地修改：重绘时间轴分道
             }
         }
     }
@@ -210,7 +267,11 @@ struct PlanDayView: View {
         if !unscheduledItems.isEmpty {
             ForEach(unscheduledItems) { item in
                 PlanPointRow(item: item, showsHour: false) {
-                    hourTarget = HourPlanTarget(date: date, hour: Int(item.hour), existing: item)
+                    planEditorTarget = PlanEditorTarget(
+                        date: date,
+                        existing: item,
+                        defaultStart: suggestedStartMinute
+                    )
                 }
             }
             .onDelete { indexSet in
@@ -221,27 +282,58 @@ struct PlanDayView: View {
 
     private var timelineSection: some View {
         Section {
-            ForEach(axisHours, id: \.self) { h in
-                HourAxisRow(
-                    hour: h,
-                    plans: items.filter { Int($0.hour) == h },
-                    segments: segments(in: h),
-                    isCurrentHour: isToday && LTData.iso.component(.hour, from: now) == h
-                ) {
-                    hourTarget = HourPlanTarget(date: date, hour: h, existing: nil)
-                } onRecord: {
+            DayTimelineBoard(
+                date: date,
+                plans: items.filter { $0.isScheduled },
+                todos: timedTodos,
+                events: dayEvents,
+                now: now,
+                isToday: isToday,
+                refreshToken: rowRefresh,
+                onEditPlan: { item in
+                    planEditorTarget = PlanEditorTarget(
+                        date: date,
+                        existing: item,
+                        defaultStart: suggestedStartMinute
+                    )
+                },
+                onEditTodo: { todo in
+                    editingTodo = todo
+                },
+                onEditEvent: { event in
                     eventTarget = EditorTarget(
-                        event: nil,
-                        prefillStart: hourDate(h),
-                        prefillEnd: hourDate(h).addingTimeInterval(3600),
+                        event: event,
+                        prefillStart: nil,
+                        prefillEnd: nil,
                         prefillNote: ""
                     )
                 }
-            }
+            )
+            .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 12, trailing: 6))
+            .listRowSeparator(.hidden)
         } header: {
-            Label("时间轴", systemImage: "clock")
+            HStack(spacing: 8) {
+                Label("时间轴", systemImage: "clock")
+                Spacer(minLength: 0)
+                Button {
+                    planEditorTarget = PlanEditorTarget(
+                        date: date,
+                        existing: nil,
+                        defaultStart: suggestedStartMinute
+                    )
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("添加计划块")
+            }
+            .textCase(nil)
         } footer: {
-            Text("左列为计划，右列为按小时的实况记录，点击一行可排计划或补录。")
+            Text("左侧为计划块，右侧为当天的实况记录；拖动计划块可调整时间。黄色块为当天指定时刻的提醒事项。")
         }
         .id("timeline")
     }
@@ -338,73 +430,14 @@ struct PlanDayView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 时间轴数据
-
-    private func hourDate(_ hour: Int) -> Date {
-        LTData.startOfDay(date).addingTimeInterval(TimeInterval(hour * 3600))
-    }
-
-    /// 该小时内每段记录的占比。同一分类的重叠记录会合并，避免重复分段；
-    /// 并行事件用 lane（上下层）区分。
-    private func segments(in hour: Int) -> [HourSegment] {
-        let h0 = hourDate(hour)
-        let h1 = h0.addingTimeInterval(3600)
-
-        // 先按分类归并重叠区间
-        var groups: [String: [(from: TimeInterval, to: TimeInterval, color: Color)]] = [:]
-        var order: [String] = []
-        for e in dayEvents {
-            let s = e.start ?? h0
-            let en = e.end ?? max(s, min(now, h1))
-            let from = max(0, s.timeIntervalSince(h0))
-            let to = min(3600, en.timeIntervalSince(h0))
-            guard to > from else { continue }
-            // 按分类 id 归并重叠区间：不同父分类下的同名子分类（或同名顶级）不能混成一组；
-            // 无分类的事件用自身 id 兜底（原 `?? UUID()` 每次渲染生成新 key，分组会漂移）
-            let key = e.category?.id?.uuidString ?? "uncat-\(e.id?.uuidString ?? "none")"
-            if groups[key] == nil {
-                order.append(key)
-                groups[key] = []
-            }
-            groups[key]?.append((from, to, e.tint))
-        }
-
-        var merged: [(from: Double, width: Double, color: Color)] = []
-        for key in order {
-            let list = (groups[key] ?? []).sorted { $0.from < $1.from }
-            guard let first = list.first else { continue }
-            var curFrom = first.from
-            var curTo = first.to
-            var curColor = first.color
-            for seg in list.dropFirst() {
-                if seg.from <= curTo {
-                    curTo = max(curTo, seg.to)
-                } else {
-                    merged.append((curFrom / 3600, (curTo - curFrom) / 3600, curColor))
-                    curFrom = seg.from
-                    curTo = seg.to
-                    curColor = seg.color
-                }
-            }
-            merged.append((curFrom / 3600, (curTo - curFrom) / 3600, curColor))
-        }
-
-        // 分配上下两层（最多两层，更多并行并入第二层薄层叠）
-        merged.sort { $0.from < $1.from }
-        var laneEnds: [Double] = [-1, -1]
-        var out: [HourSegment] = []
-        for m in merged {
-            var lane = 0
-            if m.from < laneEnds[0] { lane = 1 }
-            laneEnds[lane] = m.from + m.width
-            out.append(HourSegment(offset: m.from, width: m.width, color: m.color, lane: lane))
-        }
-        return out
-    }
+    // MARK: - 数据
 
     private var unrecordedSeconds: TimeInterval? {
         guard isToday else { return nil }
-        let start = min(dayEvents.first?.start ?? now, now)
+        // 起点取「当天 0 点」与「首条记录开始」的较大者：
+        // 含跨零点事件时不能把昨天的部分算进今天（曾导致未记录偏大数小时）
+        let dayStart = LTData.startOfDay(date)
+        let start = max(dayStart, min(dayEvents.first?.start ?? now, now))
         return max(0, now.timeIntervalSince(start) - recordedSeconds)
     }
 
@@ -421,7 +454,7 @@ struct PlanDayView: View {
         item.date = LTData.startOfDay(date)
         item.text = text
         item.isDone = false
-        item.hour = -1
+        item.clearSchedule()
         LTData.save(context)
         newPoint = ""
         Haptics.light()
@@ -439,7 +472,9 @@ struct PlanDayView: View {
             get: { morningDraft },
             set: { v in
                 morningDraft = v      // 先改渲染源 → 占位文案当帧消失
-                note?.morning = v
+                // 数据被清空/备份覆盖导入时，note 可能已被删除：裸访问已删对象会抛 fulfill-a-fault
+                guard let note, !note.isDeleted, note.managedObjectContext != nil else { return }
+                note.morning = v
                 LTData.save(context)
             }
         )
@@ -450,154 +485,642 @@ struct PlanDayView: View {
             get: { eveningDraft },
             set: { v in
                 eveningDraft = v
-                note?.evening = v
+                guard let note, !note.isDeleted, note.managedObjectContext != nil else { return }
+                note.evening = v
                 LTData.save(context)
             }
         )
     }
 }
 
-// MARK: - 时间轴的一行
+// MARK: - 分钟级纵向时间轴（左：计划块 / 右：实况记录）
 
-struct HourSegment: Identifiable {
-    let id = UUID()
-    let offset: Double
-    let width: Double
-    let color: Color
-    var lane: Int = 0
+/// 时间轴几何：每小时 54pt，全天固定 24×54pt，跟随 List 自身滚动
+private struct BoardMetrics {
+    static let hourHeight: CGFloat = 54
+    static let scaleWidth: CGFloat = 46
+    static let columnGap: CGFloat = 6
+    static let totalHeight: CGFloat = hourHeight * 24
+
+    let width: CGFloat
+
+    /// 整点刻度列之后是计划区起点
+    var planOriginX: CGFloat { Self.scaleWidth + Self.columnGap }
+    /// 计划区约占剩余宽度的 55%
+    var planRegionWidth: CGFloat { max(80, (width - planOriginX) * 0.55) }
+    var dividerX: CGFloat { planOriginX + planRegionWidth + 3 }
+    var recordOriginX: CGFloat { planOriginX + planRegionWidth + 7 }
+    var recordRegionWidth: CGFloat { max(40, width - recordOriginX - 2) }
 }
 
-/// 空小时行的极淡虚线占位
-struct HourDashedRule: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: 0, y: rect.height / 2))
-        p.addLine(to: CGPoint(x: rect.width, y: rect.height / 2))
-        return p
+/// 时间轴左栏一个块（计划或提醒事项）的分道结果
+private struct AxisBlock: Identifiable {
+    enum Kind {
+        case plan(PlanItem)
+        case todo(TodoItem)
+    }
+    let kind: Kind
+    let start: Int
+    let end: Int
+    let lane: Int
+    let laneCount: Int
+
+    /// 用 objectID 的 URI 做稳定标识：每 2s 的 now 刷新不会重建块、拖动态不丢
+    var id: String {
+        switch kind {
+        case .plan(let p): return "p-" + p.objectID.uriRepresentation().absoluteString
+        case .todo(let t): return "t-" + t.objectID.uriRepresentation().absoluteString
+        }
     }
 }
 
-struct HourAxisRow: View {
-    let hour: Int
+/// 右栏一段实况记录（按分类合并全天重叠区间后的分钟区间）
+private struct RecordSpan: Identifiable {
+    /// 稳定 id：运行中记录只有 to 随时间变、from 稳定，
+    /// 避免每 2 秒 now 刷新时 ForEach 把整组记录块删掉重建
+    var id: String { "\(event.objectID.uriRepresentation().absoluteString)-\(Int(from))" }
+    let from: Double
+    let to: Double
+    let color: Color
+    let lane: Int
+    /// 归并区间里的代表事件：点击块打开编辑器改这条记录
+    let event: TimeEvent
+}
+
+/// 当天带具体时刻的提醒事项（时间轴上的黄色块）
+struct TimedTodo: Identifiable {
+    let todo: TodoItem
+    /// 当天分钟数（0…1439）
+    let minute: Int
+    /// 分道占位时长：块本身不显示时间范围，只按 30 分钟参与重叠判断
+    var endMinute: Int { min(1440, minute + 30) }
+    var id: String { "t-" + todo.objectID.uriRepresentation().absoluteString }
+}
+
+struct DayTimelineBoard: View {
+    let date: Date
     let plans: [PlanItem]
-    let segments: [HourSegment]
-    let isCurrentHour: Bool
-    let onPlan: () -> Void
-    let onRecord: () -> Void
+    let todos: [TimedTodo]
+    let events: [TimeEvent]
+    let now: Date
+    let isToday: Bool
+    /// 保存后由父视图递增，确保 @FetchRequest 重算后分道归属同步刷新
+    let refreshToken: Int
+    let onEditPlan: (PlanItem) -> Void
+    let onEditTodo: (TodoItem) -> Void
+    let onEditEvent: (TimeEvent) -> Void
 
-    private var isEmpty: Bool { plans.isEmpty && segments.isEmpty }
-
-    private var laneCount: Int { (segments.map(\.lane).max() ?? 0) + 1 }
-
-    private var barHeight: CGFloat { laneCount <= 1 ? 10 : 4.5 }
-
-    private func laneY(_ lane: Int) -> CGFloat {
-        laneCount <= 1 ? 1 : (1.25 + CGFloat(lane) * 5)
+    private var nowMinute: Int {
+        let comps = LTData.iso.dateComponents([.hour, .minute], from: now)
+        return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(Fmt.hourLabel(hour))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(
-                    isEmpty
-                        ? Color.secondary.opacity(0.5)
-                        : (isCurrentHour ? Color.accentColor : Color.secondary)
-                )
-                .frame(width: 44, alignment: .leading)
-                .padding(.leading, 3)
-
-            VStack(alignment: .leading, spacing: 4) {
-                if let first = plans.first {
-                    HStack(spacing: 5) {
-                        Image(systemName: first.isDone ? "circle.inset.filled" : "circle")
-                            .font(.system(size: 9))
-                            .foregroundStyle(first.isDone ? Color.accentColor : Color.secondary.opacity(0.6))
-                        Text(first.text)
-                            .font(.footnote)
-                            .foregroundStyle(first.isDone ? Color.secondary : Color.primary)
-                            .strikethrough(first.isDone, color: .secondary)
-                            .lineLimit(1)
-                        if plans.count > 1 {
-                            Text("+\(plans.count - 1)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+        GeometryReader { geo in
+            let m = BoardMetrics(width: geo.size.width)
+            let layouts = axisLayouts()
+            let spans = recordSpans()
+            ZStack(alignment: .topLeading) {
+                hourGrid(m)
+                hourLabels()
+                columnDivider(m)
+                if spans.isEmpty {
+                    recordEmptyState(m)
                 }
-                axisTrack
+                recordBlocks(m, spans)
+                blockViews(m, layouts)
+                if isToday {
+                    currentTimeLine(m)
+                }
             }
-
-            Spacer(minLength: 0)
-
-            Menu {
-                Button {
-                    onPlan()
-                } label: {
-                    Label(plans.isEmpty ? "排一条计划" : "修改这一小时的计划", systemImage: "square.and.pencil")
-                }
-                Button {
-                    onRecord()
-                } label: {
-                    Label("补录这段时间", systemImage: "clock.arrow.circlepath")
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(Color(uiColor: .tertiarySystemFill)))
-            }
-            .buttonStyle(.plain)
+            .frame(width: geo.size.width, height: BoardMetrics.totalHeight, alignment: .topLeading)
+            .clipped()
         }
-        .frame(height: 44)
-        .contentShape(Rectangle())
-        .background(isCurrentHour ? Color.accentColor.opacity(0.06) : Color.clear)
-        .overlay(alignment: .leading) {
-            if isCurrentHour {
-                Rectangle()
-                    .fill(Color.accentColor)
-                    .frame(width: 2.5)
-            }
+        .frame(height: BoardMetrics.totalHeight)
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: 网格与刻度
+
+    @ViewBuilder
+    private func hourGrid(_ m: BoardMetrics) -> some View {
+        ForEach(0..<24, id: \.self) { h in
+            Rectangle()
+                .fill(Color.secondary.opacity(0.12))
+                .frame(width: m.width, height: 0.5)
+                .offset(x: 0, y: CGFloat(h) * BoardMetrics.hourHeight)
         }
-        .onTapGesture { onPlan() }
     }
 
     @ViewBuilder
-    private var axisTrack: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .topLeading) {
-                if isEmpty {
-                    HStack(spacing: 6) {
-                        Text("未记录")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .fixedSize()
-                        HourDashedRule()
-                            .stroke(
-                                Color.secondary.opacity(0.2),
-                                style: StrokeStyle(lineWidth: 1, dash: [2, 3])
-                            )
-                            .frame(height: 12)
-                    }
+    private func hourLabels() -> some View {
+        ForEach(0..<24, id: \.self) { h in
+            Text(Fmt.hourLabel(h))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(
+                    isToday && LTData.iso.component(.hour, from: now) == h
+                        ? Color.accentColor
+                        : Color.secondary.opacity(0.7)
+                )
+                .frame(width: BoardMetrics.scaleWidth - 4, alignment: .leading)
+                .offset(x: 8, y: CGFloat(h) * BoardMetrics.hourHeight + 3)
+        }
+    }
+
+    private func columnDivider(_ m: BoardMetrics) -> some View {
+        Rectangle()
+            .fill(Color.secondary.opacity(0.16))
+            .frame(width: 1, height: BoardMetrics.totalHeight)
+            .offset(x: m.dividerX)
+    }
+
+    /// 今天的当前时刻：在对应分钟处画 1pt 强调色横线（贯穿计划与记录两栏）
+    private func currentTimeLine(_ m: BoardMetrics) -> some View {
+        let y = CGFloat(nowMinute) / 60 * BoardMetrics.hourHeight
+        let startX = m.planOriginX
+        let width = max(0, m.recordOriginX + m.recordRegionWidth - startX)
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(width: width, height: 1)
+                .offset(x: startX, y: y)
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 7, height: 7)
+                .offset(x: startX - 5, y: y - 3)
+        }
+        .allowsHitTesting(false)
+    }
+
+    // MARK: 计划块（左栏，重叠并排）
+
+    /// 贪心分道：计划块与提醒事项块统一排序，重叠的归入同一簇，簇内逐条取第一个空闲 lane，
+    /// lane 宽度 = 区宽 / 簇内 lane 数。互不重叠的块各自独占整行宽度。
+    private func axisLayouts() -> [AxisBlock] {
+        struct Entry {
+            let start: Int
+            let end: Int
+            let kind: AxisBlock.Kind
+        }
+        var entries: [Entry] = []
+        for p in plans.filter({ $0.isScheduled }) {
+            let s = max(0, min(1435, p.startMinuteResolved))
+            let e = min(1440, max(s + 5, p.endMinuteResolved))
+            // 渲染最小高度 26pt ≈ 29 分钟：分道按视觉占位算，
+            // 否则首尾相接的两个 15 分钟块会落在同一 lane 上叠压
+            let visualEnd = min(1440, max(e, s + 29))
+            entries.append(Entry(start: s, end: visualEnd, kind: .plan(p)))
+        }
+        for t in todos {
+            entries.append(Entry(start: t.minute, end: t.endMinute, kind: .todo(t.todo)))
+        }
+        guard !entries.isEmpty else { return [] }
+        entries.sort {
+            if $0.start != $1.start { return $0.start < $1.start }
+            return $0.end < $1.end
+        }
+
+        var out: [AxisBlock] = []
+        var cluster: [Entry] = []
+        var clusterEnd = Int.min
+
+        func flushCluster() {
+            guard !cluster.isEmpty else { return }
+            var laneEnds: [Int] = []
+            var rows: [(entry: Entry, lane: Int)] = []
+            for entry in cluster {
+                var lane = 0
+                while lane < laneEnds.count && entry.start < laneEnds[lane] { lane += 1 }
+                if lane == laneEnds.count {
+                    laneEnds.append(entry.end)
                 } else {
-                    Capsule()
-                        .fill(Color.secondary.opacity(0.08))
-                        .frame(height: 12)
-                    ForEach(segments) { seg in
-                        RoundedRectangle(cornerRadius: barHeight / 2)
-                            .fill(seg.color)
-                            .frame(
-                                width: max(3, geo.size.width * seg.width),
-                                height: barHeight
-                            )
-                            .offset(x: geo.size.width * seg.offset, y: laneY(seg.lane))
-                    }
+                    laneEnds[lane] = entry.end
+                }
+                rows.append((entry, lane))
+            }
+            let laneCount = max(1, laneEnds.count)
+            for row in rows {
+                out.append(AxisBlock(
+                    kind: row.entry.kind,
+                    start: row.entry.start,
+                    end: row.entry.end,
+                    lane: row.lane,
+                    laneCount: laneCount
+                ))
+            }
+            cluster.removeAll(keepingCapacity: true)
+        }
+
+        for entry in entries {
+            if entry.start >= clusterEnd {
+                flushCluster()
+                clusterEnd = entry.end
+            } else {
+                clusterEnd = max(clusterEnd, entry.end)
+            }
+            cluster.append(entry)
+        }
+        flushCluster()
+        return out
+    }
+
+    @ViewBuilder
+    private func blockViews(_ m: BoardMetrics, _ layouts: [AxisBlock]) -> some View {
+        ForEach(layouts) { layout in
+            switch layout.kind {
+            case .plan(let item):
+                PlanBlockCard(
+                    item: item,
+                    lane: layout.lane,
+                    laneCount: layout.laneCount,
+                    originX: m.planOriginX,
+                    columnWidth: m.planRegionWidth,
+                    hourHeight: BoardMetrics.hourHeight,
+                    onEdit: { onEditPlan(item) }
+                )
+            case .todo(let todo):
+                TodoBlockCard(
+                    todo: todo,
+                    minute: layout.start,
+                    lane: layout.lane,
+                    laneCount: layout.laneCount,
+                    originX: m.planOriginX,
+                    columnWidth: m.planRegionWidth,
+                    hourHeight: BoardMetrics.hourHeight,
+                    onEdit: { onEditTodo(todo) }
+                )
+            }
+        }
+    }
+
+    // MARK: 实况记录（右栏，全天连续定位）
+
+    /// 沿用按分类合并重叠区间的口径，但坐标改为全天分钟（不再按小时切段）；
+    /// 并行记录沿用两层 lane 逻辑。
+    private func recordSpans() -> [RecordSpan] {
+        let dayStart = LTData.startOfDay(date)
+        // 日长必须走 Calendar（夏令时切换日不是 86400 秒）
+        let dayEnd = LTData.addDays(dayStart, 1)
+        let todayStart = LTData.startOfDay(Date())
+
+        var groups: [String: [(from: Double, to: Double, color: Color, event: TimeEvent)]] = [:]
+        var order: [String] = []
+        for e in events {
+            let rawStart = e.start ?? dayStart
+            let rawEnd: Date
+            if let end = e.end {
+                rawEnd = end
+            } else if isToday {
+                rawEnd = min(max(rawStart, now), dayEnd)
+            } else if dayStart > todayStart {
+                rawEnd = rawStart          // 未来某天的进行中记录：尚无跨度
+            } else {
+                rawEnd = dayEnd            // 往日未收尾的记录：铺到当天结束
+            }
+            let from = max(0, rawStart.timeIntervalSince(dayStart) / 60)
+            let to = min(1440, rawEnd.timeIntervalSince(dayStart) / 60)
+            guard to > from else { continue }
+            // 按分类 id 归并重叠区间：不同父分类下的同名子分类不能混成一组；
+            // 无分类的事件用自身 id 兜底
+            let key = e.category?.id?.uuidString ?? "uncat-\(e.id?.uuidString ?? "none")"
+            if groups[key] == nil {
+                order.append(key)
+                groups[key] = []
+            }
+            groups[key]?.append((from, to, e.tint, e))
+        }
+
+        var merged: [(from: Double, to: Double, color: Color, event: TimeEvent)] = []
+        for key in order {
+            let list = (groups[key] ?? []).sorted { $0.from < $1.from }
+            guard let first = list.first else { continue }
+            var curFrom = first.from
+            var curTo = first.to
+            var curColor = first.color
+            var curEvent = first.event
+            for seg in list.dropFirst() {
+                if seg.from <= curTo {
+                    curTo = max(curTo, seg.to)
+                } else {
+                    merged.append((curFrom, curTo, curColor, curEvent))
+                    curFrom = seg.from
+                    curTo = seg.to
+                    curColor = seg.color
+                    curEvent = seg.event
                 }
             }
-            .frame(height: 12)
+            merged.append((curFrom, curTo, curColor, curEvent))
         }
-        .frame(height: 12)
+
+        merged.sort { $0.from < $1.from }
+        var laneEnds: [Double] = [-1, -1]
+        var spans: [RecordSpan] = []
+        for m in merged {
+            // 两条 lane 各自维护结束时刻，优先放第一条空闲的。
+            // 旧写法只看 lane 0 的空闲，lane 1 里的并行记录会叠画在同一位置。
+            let lane: Int
+            if m.from >= laneEnds[0] {
+                lane = 0
+            } else if m.from >= laneEnds[1] {
+                lane = 1
+            } else {
+                lane = 1   // 两层都忙：并入第二层（极端三层并行时视觉重叠，不做更多层）
+            }
+            laneEnds[lane] = max(laneEnds[lane], m.to)
+            spans.append(RecordSpan(from: m.from, to: m.to, color: m.color,
+                                    lane: lane, event: m.event))
+        }
+        return spans
+    }
+
+    @ViewBuilder
+    private func recordBlocks(_ m: BoardMetrics, _ spans: [RecordSpan]) -> some View {
+        let laneCount = max(1, (spans.map { $0.lane }.max() ?? 0) + 1)
+        let laneWidth = m.recordRegionWidth / CGFloat(laneCount)
+        ForEach(spans) { span in
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(span.color.opacity(0.30))
+                .frame(
+                    width: laneCount == 1 ? m.recordRegionWidth : max(6, laneWidth - 1.5),
+                    height: max(2, CGFloat(span.to - span.from) / 60 * BoardMetrics.hourHeight - 0.5)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(span.color.opacity(0.55), lineWidth: 0.6)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .onTapGesture { onEditEvent(span.event) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(span.event.category?.name ?? "未分类")，\(Fmt.minuteRange(Int(span.from), Int(span.to)))")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("轻点编辑这条记录")
+                .offset(
+                    x: m.recordOriginX + CGFloat(span.lane) * laneWidth,
+                    y: CGFloat(span.from) / 60 * BoardMetrics.hourHeight
+                )
+        }
+    }
+
+    @ViewBuilder
+    private func recordEmptyState(_ m: BoardMetrics) -> some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .strokeBorder(
+                Color.secondary.opacity(0.22),
+                style: StrokeStyle(lineWidth: 1, dash: [3, 4])
+            )
+            .frame(width: m.recordRegionWidth, height: BoardMetrics.totalHeight - 8)
+            .offset(x: m.recordOriginX, y: 4)
+        Text("未记录")
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .frame(width: m.recordRegionWidth)
+            .offset(x: m.recordOriginX, y: 12)
+    }
+}
+
+// MARK: - 单个计划块（点击编辑、拖动整块、拖底边改时长）
+
+private struct PlanBlockCard: View {
+    @Environment(\.managedObjectContext) private var context
+    /// @ObservedObject：setSchedule / isDone 原地修改时块几何与样式立即重渲染，
+    /// 不必等 @FetchRequest 的通知把整页重算
+    @ObservedObject var item: PlanItem
+
+    let lane: Int
+    let laneCount: Int
+    let originX: CGFloat
+    let columnWidth: CGFloat
+    let hourHeight: CGFloat
+    let onEdit: () -> Void
+
+    /// 整块拖动中的连续位移预览（点）：拖动跟手，松手才按 5 分钟吸附写库
+    @State private var moveTranslation: CGFloat = 0
+    /// 拖动中按 5 分钟吸附的增量（分钟），用于块内时间文字与松手换算
+    @State private var moveMinutes = 0
+    /// 拖底边改时长的连续高度预览（点）
+    @State private var resizeTranslation: CGFloat = 0
+    /// 拖底边按 5 分钟吸附的增量（分钟）
+    @State private var resizeMinutes = 0
+    /// 本次拖动是整块移动还是改时长（按下时按位置决定，拖动中不变）
+    @State private var dragMode: DragMode?
+
+    private var startMinute: Int {
+        max(0, min(1435, item.startMinuteResolved))
+    }
+
+    private var baseEndMinute: Int {
+        // 与 setSchedule 写入端同一口径：至少 5 分钟、不超过 1440
+        min(1440, max(startMinute + 5, item.endMinuteResolved))
+    }
+
+    private var durationMinutes: Int {
+        max(5, baseEndMinute - startMinute)
+    }
+
+    private var realHeight: CGFloat {
+        CGFloat(durationMinutes) / 60 * hourHeight
+    }
+
+    private var previewStart: Int {
+        max(0, min(1440 - durationMinutes, startMinute + moveMinutes))
+    }
+
+    private var previewEnd: Int {
+        max(previewStart + 5, min(1440, previewStart + durationMinutes + resizeMinutes))
+    }
+
+    private var previewHeight: CGFloat {
+        max(26, realHeight + resizeTranslation - 1.5)
+    }
+
+    private var laneWidth: CGFloat {
+        max(28, (columnWidth - 2) / CGFloat(max(1, laneCount)))
+    }
+
+    private var blockWidth: CGFloat {
+        max(22, laneWidth - 2)
+    }
+
+    private var baseY: CGFloat {
+        // 23:5x 开始的块按真实高度会越过时间轴底部被裁成一条细线：按真实高度上夹到可见区域
+        // （用 realHeight 而不是 previewHeight，拖动拉伸时块顶不会跟着动）
+        let raw = CGFloat(startMinute) / 60 * hourHeight
+        return min(raw, BoardMetrics.totalHeight - max(26, realHeight))
+    }
+
+    var body: some View {
+        content
+            .frame(width: blockWidth, height: previewHeight, alignment: .topLeading)
+            .background(blockBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .opacity(item.isDone ? 0.6 : 1)
+            // 块内竖直拖动必须压过外层 List 的滚动手势（minimumDistance 2）。
+            // 移动与拉伸合并成同一个高优先手势：外层 highPriorityGesture 会压过 overlay 子视图里的手势，
+            // 分成两个会互相抢——底边拉伸实际触发整块移动，改时长变成改开始时间。
+            .highPriorityGesture(blockDragGesture)
+            .onTapGesture { onEdit() }
+            .offset(x: originX + CGFloat(lane) * laneWidth,
+                    y: baseY + moveTranslation)
+            .zIndex(moveTranslation != 0 || resizeTranslation != 0 ? 100 : Double(lane))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(item.text)，\(Fmt.minuteRange(previewStart, previewEnd))")
+            .accessibilityHint("轻点编辑，拖动调整时间，拖底边调整时长")
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(item.text)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(item.isDone ? Color.secondary : Color.primary)
+                .strikethrough(item.isDone, color: .secondary)
+                .lineLimit(realHeight >= 30 ? 2 : 1)
+                .minimumScaleFactor(0.8)
+            if realHeight >= 30 {
+                Text(Fmt.minuteRange(previewStart, previewEnd))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var blockBackground: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(item.isDone ? Color.secondary.opacity(0.10) : Color.accentColor.opacity(0.14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        item.isDone ? Color.secondary.opacity(0.22) : Color.accentColor.opacity(0.30),
+                        lineWidth: 0.8
+                    )
+            )
+    }
+
+    // MARK: 手势
+
+    private enum DragMode { case move, resize }
+
+    /// 块内竖直拖动必须压过外层 List 的滚动手势（minimumDistance 2）。
+    /// 移动与拉伸合并成一个高优先手势：外层 highPriorityGesture 会压过 overlay 子视图里的手势，
+    /// 分成两个会互相抢——底边拉伸实际触发整块移动，改时长变成改开始时间。
+    private var blockDragGesture: some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { value in
+                if dragMode == nil {
+                    // 块底 12pt 内按下 = 拉伸，其余 = 整块移动
+                    dragMode = value.startLocation.y > previewHeight - 12 ? .resize : .move
+                }
+                switch dragMode {
+                case .move:
+                    let lowerPoint = -CGFloat(startMinute) / 60 * hourHeight
+                    let upperPoint = CGFloat(max(0, 1440 - durationMinutes - startMinute)) / 60 * hourHeight
+                    let clamped = max(lowerPoint, min(upperPoint, value.translation.height))
+                    moveTranslation = clamped
+                    moveMinutes = Int((clamped / hourHeight * 60 / 5).rounded()) * 5
+                    resizeTranslation = 0
+                    resizeMinutes = 0
+                case .resize:
+                    let upperPoint = CGFloat(max(0, 1440 - baseEndMinute)) / 60 * hourHeight
+                    let lowerMinute = durationMinutes >= 15 ? 15 - durationMinutes : 0
+                    let lowerPoint = CGFloat(lowerMinute) / 60 * hourHeight
+                    let clamped = max(lowerPoint, min(upperPoint, value.translation.height))
+                    resizeTranslation = clamped
+                    resizeMinutes = Int((clamped / hourHeight * 60 / 5).rounded()) * 5
+                    moveTranslation = 0
+                    moveMinutes = 0
+                case nil:
+                    break
+                }
+            }
+            .onEnded { value in
+                let mode = dragMode
+                let shift = moveMinutes
+                let delta = resizeMinutes
+                // 手指抖动（≥2pt 但 <6pt）会先被高优先拖动识别、把 TapGesture 取消掉：
+                // 这种位移按点击处理，否则用户会觉得「点不开块」
+                let tapLike = abs(value.translation.height) < 6 && abs(value.translation.width) < 6
+                moveTranslation = 0
+                moveMinutes = 0
+                resizeTranslation = 0
+                resizeMinutes = 0
+                dragMode = nil
+                if tapLike {
+                    onEdit()
+                    return
+                }
+                // 云同步可能已删除这条计划：对象脱离 context 后写入会被静默丢弃
+                guard item.managedObjectContext != nil else { return }
+                switch mode {
+                case .move:
+                    guard shift != 0 else { return }
+                    let newStart = max(0, min(1440 - durationMinutes, startMinute + shift))
+                    item.setSchedule(startMinute: newStart, endMinute: newStart + durationMinutes)
+                    LTData.save(context)
+                    Haptics.light()
+                case .resize:
+                    guard delta != 0 else { return }
+                    let newEnd = max(startMinute + 15, min(1440, baseEndMinute + delta))
+                    item.setSchedule(startMinute: startMinute, endMinute: newEnd)
+                    LTData.save(context)
+                    Haptics.light()
+                case nil:
+                    break
+                }
+            }
+    }
+}
+
+// MARK: - 提醒事项块（黄色，不显示时间范围）
+
+private struct TodoBlockCard: View {
+    @ObservedObject var todo: TodoItem
+    /// 当天分钟数（决定纵向位置）
+    let minute: Int
+    let lane: Int
+    let laneCount: Int
+    let originX: CGFloat
+    let columnWidth: CGFloat
+    let hourHeight: CGFloat
+    let onEdit: () -> Void
+
+    private var laneWidth: CGFloat {
+        max(28, (columnWidth - 2) / CGFloat(max(1, laneCount)))
+    }
+
+    private var blockWidth: CGFloat {
+        max(22, laneWidth - 2)
+    }
+
+    var body: some View {
+        Text(todo.title)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 5)
+            .frame(width: blockWidth, height: 26, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(uiColor: .systemYellow).opacity(0.32))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color(uiColor: .systemYellow).opacity(0.85), lineWidth: 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onTapGesture { onEdit() }
+            // 23:5x 的块按固定 26pt 高会超出时间轴底部被裁掉，纵向上夹到可见区域内
+            .offset(x: originX + CGFloat(lane) * laneWidth,
+                    y: min(CGFloat(min(minute, 1439)) / 60 * hourHeight,
+                           hourHeight * 24 - 26))
+            .zIndex(Double(lane))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("提醒事项，\(todo.title)")
+            .accessibilityHint("轻点编辑")
     }
 }
 
@@ -617,6 +1140,7 @@ struct PlanPointRow: View {
         HStack(spacing: 10) {
             CompletionCircle(done: item.isDone, size: 21)
                 .onTapGesture {
+                    guard item.managedObjectContext != nil else { return }
                     item.isDone.toggle()
                     LTData.save(context)
                     Haptics.light()
@@ -627,7 +1151,9 @@ struct PlanPointRow: View {
             Spacer(minLength: 4)
             if showsHour {
                 Button(action: onSchedule) {
-                    Text(Fmt.hourLabel(Int(item.hour)))
+                    Text(item.isScheduled
+                         ? Fmt.minuteRange(item.startMinuteResolved, item.endMinuteResolved)
+                         : "")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
@@ -639,6 +1165,8 @@ struct PlanPointRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
+            // 行内对象可能已被同步/清空删除，脱离 context 后写入会静默丢失
+            guard item.managedObjectContext != nil else { return }
             item.isDone.toggle()
             LTData.save(context)
             Haptics.light()
@@ -652,6 +1180,7 @@ struct PlanPointRow: View {
                 }
             }
             Button {
+                guard item.managedObjectContext != nil else { return }
                 item.isDone.toggle()
                 LTData.save(context)
             } label: {
@@ -661,30 +1190,55 @@ struct PlanPointRow: View {
     }
 }
 
-// MARK: - 给某一小时排计划
+// MARK: - 计划块编辑器（分钟级、可新建 / 可改时间 / 可移除安排）
 
-struct HourPlanTarget: Identifiable {
+struct PlanEditorTarget: Identifiable {
     let id = UUID()
     let date: Date
-    let hour: Int
     let existing: PlanItem?
-    var isNewSlot: Bool { existing == nil }
+    let defaultStart: Int
 }
 
-struct HourPlanEditor: View {
+struct PlanBlockEditor: View {
     @Environment(\.managedObjectContext) private var context
     @Environment(\.dismiss) private var dismiss
 
-    let target: HourPlanTarget
+    let target: PlanEditorTarget
 
-    @State private var text = ""
-    @State private var hour: Int
+    @State private var text: String
+    @State private var startDate: Date
+    @State private var endDate: Date
     @FocusState private var focused: Bool
 
-    init(target: HourPlanTarget) {
+    init(target: PlanEditorTarget) {
         self.target = target
-        _hour = State(initialValue: max(0, min(23, target.hour)))
+        let day = LTData.startOfDay(target.date)
+        var startMinute = max(0, min(1435, target.defaultStart))
+        var endMinute = min(1440, startMinute + 60)
+        if let existing = target.existing, existing.isScheduled {
+            startMinute = max(0, min(1435, existing.startMinuteResolved))
+            endMinute = max(startMinute + 5, min(1440, existing.endMinuteResolved))
+        }
         _text = State(initialValue: target.existing?.text ?? "")
+        _startDate = State(initialValue: day.addingTimeInterval(TimeInterval(startMinute * 60)))
+        _endDate = State(initialValue: day.addingTimeInterval(TimeInterval(endMinute * 60)))
+    }
+
+    /// 开始时刻（分钟，0…1435；保存时留出至少 5 分钟给结束）
+    private var startMinuteValue: Int {
+        let comps = LTData.iso.dateComponents([.hour, .minute], from: startDate)
+        return max(0, min(1435, (comps.hour ?? 0) * 60 + (comps.minute ?? 0)))
+    }
+
+    /// 结束时刻：picker 选到 00:00 视为当天 24:00（1440）
+    private var endMinuteValue: Int {
+        let comps = LTData.iso.dateComponents([.hour, .minute], from: endDate)
+        let m = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        return m == 0 ? 1440 : m
+    }
+
+    private var durationMinutes: Int {
+        max(5, endMinuteValue - startMinuteValue)
     }
 
     var body: some View {
@@ -697,17 +1251,32 @@ struct HourPlanEditor: View {
                 } header: {
                     Text("计划内容")
                 } footer: {
-                    Text("会出现在 \(Fmt.fullDay(target.date)) 的时间轴上")
+                    Text("会出现在 \(Fmt.fullDay(target.date)) 的时间轴上。")
                 }
 
-                Section("时段") {
-                    Picker("开始时间", selection: $hour) {
-                        ForEach(0...23, id: \.self) { h in
-                            Text(Fmt.hourLabel(h)).tag(h)
+                Section {
+                    DatePicker("开始", selection: $startDate, displayedComponents: .hourAndMinute)
+                    DatePicker("结束", selection: $endDate, displayedComponents: .hourAndMinute)
+                } header: {
+                    Text("时段")
+                } footer: {
+                    Text("时长 \(durationMinutes) 分钟")
+                }
+
+                if let existing = target.existing, existing.isScheduled {
+                    Section {
+                        Button(role: .destructive) {
+                            guard existing.managedObjectContext != nil else { dismiss(); return }
+                            existing.clearSchedule()
+                            LTData.save(context)
+                            Haptics.light()
+                            dismiss()
+                        } label: {
+                            Text("移除时间安排")
                         }
+                    } footer: {
+                        Text("计划会回到未安排时段列表，可随时再排时间。")
                     }
-                    .pickerStyle(.wheel)
-                    .frame(height: 120)
                 }
             }
             .navigationTitle("排计划")
@@ -723,14 +1292,41 @@ struct HourPlanEditor: View {
                 }
             }
             .onAppear { focused = true }
+            .onChange(of: startDate) { _, newValue in
+                // 开始时间越过结束时间时，把结束顺延到开始 + 5 分钟
+                let comps = LTData.iso.dateComponents([.hour, .minute], from: newValue)
+                let s = max(0, (comps.hour ?? 0) * 60 + (comps.minute ?? 0))
+                if endMinuteValue < s + 5 {
+                    endDate = date(forMinute: min(1440, s + 15))
+                }
+            }
+            .onChange(of: endDate) { _, _ in
+                if endMinuteValue < startMinuteValue + 5 {
+                    endDate = date(forMinute: min(1440, startMinuteValue + 5))
+                }
+            }
         }
+    }
+
+    private func date(forMinute minute: Int) -> Date {
+        let day = LTData.startOfDay(target.date)
+        return day.addingTimeInterval(TimeInterval(max(0, min(1440, minute)) * 60))
     }
 
     private func save() {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
+        var start = startMinuteValue
+        var end = endMinuteValue
+        start = min(start, 1435)
+        if end < start + 5 { end = min(1440, start + 5) }
+        end = max(start + 5, min(1440, end))
+
         let item: PlanItem
         if let existing = target.existing {
+            // 云同步删除后对象已脱离 context（isDeleted 仍为 false，managedObjectContext 为 nil）：
+            // 写入只会打印 Core Data 错误并静默丢弃，别让用户以为保存成功
+            guard existing.managedObjectContext != nil else { dismiss(); return }
             item = existing
         } else {
             item = PlanItem(context: context)
@@ -739,7 +1335,7 @@ struct HourPlanEditor: View {
             item.isDone = false
         }
         item.text = value
-        item.hour = Int16(hour)
+        item.setSchedule(startMinute: start, endMinute: end)
         LTData.save(context)
         Haptics.success()
         dismiss()

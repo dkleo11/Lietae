@@ -15,7 +15,7 @@
       "bundleIdentifier": "com.leo.shiji",
       "developerName": "dkleo11",
       "subtitle": "四级计划与时间记录",
-      "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、时间轴对照、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• 隐私：不包含任何遥测或第三方网络请求，所有数据默认仅存储在设备本地。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
+      "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、分钟级时间轴、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• 隐私：不包含任何遥测或第三方网络请求，所有数据默认仅存储在设备本地。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
       "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
       "tintColor": "#3B82F6",
       "category": "lifestyle",
@@ -29,50 +29,64 @@
       "screenshots": {
         "iphone": [
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-timeline.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-timeline.png",
             "width": 1206,
             "height": 2622
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-plan.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-day.png",
             "width": 1206,
             "height": 2622
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-stats.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-plan.png",
             "width": 1206,
             "height": 2622
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/iphone-todo.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-stats.png",
+            "width": 1206,
+            "height": 2622
+          },
+          {
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-todo.png",
             "width": 1206,
             "height": 2622
           }
         ],
         "ipad": [
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-timeline.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-timeline.png",
             "width": 2064,
             "height": 2752
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-plan.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-plan.png",
             "width": 2064,
             "height": 2752
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-stats.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-stats.png",
             "width": 2064,
             "height": 2752
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots/ipad-todo.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-todo.png",
             "width": 2064,
             "height": 2752
           }
         ]
       },
       "versions": [
+        {
+          "version": "1.3",
+          "buildVersion": "4",
+          "date": "2026-12-05",
+          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.3/Lietae-1.3.ipa",
+          "size": 3473556,
+          "localizedDescription": "日页时间轴升级为分钟级：计划块按分钟落位、重叠自动并排，右列同屏显示当日实况记录与当前时刻线；计划块可拖动改开始时间、拖底边改时长。新增排计划面板，支持分钟级时刻选择与移除安排；当天指定时刻的提醒事项在时间轴上以黄色块显示。日计划提醒改为按开始时刻精确触发。",
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.2",
           "buildVersion": "3",
@@ -104,6 +118,15 @@
     }
   ],
   "news": [
+    {
+      "title": "Lietae 1.3：分钟级时间轴",
+      "identifier": "lietae-1.3-release",
+      "caption": "日页时间轴从按小时升级到按分钟：计划块可拖动、可拉伸，重叠计划自动并排，右列同屏显示当天实况记录。",
+      "date": "2026-12-05",
+      "notify": true,
+      "appID": "com.leo.shiji",
+      "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.3"
+    },
     {
       "title": "Lietae 1.0 发布",
       "identifier": "lietae-1.0-release",

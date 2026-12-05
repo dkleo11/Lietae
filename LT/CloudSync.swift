@@ -1094,7 +1094,22 @@ final class CloudSync: NSObject, ObservableObject {
                     local.date = r.date
                     local.text = r.text
                     local.isDone = r.isDone
-                    local.hour = Int16(clamping: r.hour)
+                    // hour 与 startMinute 必须双写一致：分别照抄远端两个字段时，
+                    // 旧客户端/异常数据会出现 hour=-1 但 startMinute>=0 的组合，页面上同一条计划会重复显示
+                    if let sm = r.startMinute {
+                        let s = max(0, min(1435, sm))
+                        local.startMinute = Int16(clamping: s)
+                        local.endMinute = Int16(clamping: min(1440, max(s + 5, r.endMinute ?? s + 60)))
+                        local.hour = Int16(clamping: s / 60)
+                    } else if r.hour >= 0 {
+                        local.hour = Int16(clamping: r.hour)
+                        local.startMinute = Int16(clamping: r.hour * 60)
+                        local.endMinute = Int16(clamping: min(1440, r.hour * 60 + 60))
+                    } else {
+                        local.hour = -1
+                        local.startMinute = -1
+                        local.endMinute = -1
+                    }
                     local.updatedAt = r.updatedAt
                     stats.updated += 1
                 }
@@ -1106,7 +1121,21 @@ final class CloudSync: NSObject, ObservableObject {
                 p.date = r.date
                 p.text = r.text
                 p.isDone = r.isDone
-                p.hour = Int16(clamping: r.hour)
+                // 与更新分支同一口径：minute 字段存在时 hour 由它派生，三个字段永远一致
+                if let sm = r.startMinute {
+                    let s = max(0, min(1435, sm))
+                    p.startMinute = Int16(clamping: s)
+                    p.endMinute = Int16(clamping: min(1440, max(s + 5, r.endMinute ?? s + 60)))
+                    p.hour = Int16(clamping: s / 60)
+                } else if r.hour >= 0 {
+                    p.hour = Int16(clamping: r.hour)
+                    p.startMinute = Int16(clamping: r.hour * 60)
+                    p.endMinute = Int16(clamping: min(1440, r.hour * 60 + 60))
+                } else {
+                    p.hour = -1
+                    p.startMinute = -1
+                    p.endMinute = -1
+                }
                 p.updatedAt = r.updatedAt
                 plLocal[rid] = p
                 stats.inserted += 1
