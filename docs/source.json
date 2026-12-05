@@ -15,7 +15,7 @@
       "bundleIdentifier": "com.leo.shiji",
       "developerName": "dkleo11",
       "subtitle": "四级计划与时间记录",
-      "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、分钟级时间轴、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• 隐私：不包含任何遥测或第三方网络请求，所有数据默认仅存储在设备本地。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
+      "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。日页时间轴右侧以分类色细竖线对照当日实况，记录本身在「时间线」页编辑。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、分钟级时间轴、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• 隐私：不包含任何遥测或第三方网络请求，所有数据默认仅存储在设备本地。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
       "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
       "tintColor": "#3B82F6",
       "category": "lifestyle",
@@ -34,7 +34,7 @@
             "height": 2622
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-day.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.4/iphone-day.png",
             "width": 1206,
             "height": 2622
           },
@@ -79,6 +79,15 @@
       },
       "versions": [
         {
+          "version": "1.4",
+          "buildVersion": "5",
+          "date": "2026-12-05",
+          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.4/Lietae-1.4.ipa",
+          "size": 3467924,
+          "localizedDescription": "日页时间轴右侧的实况记录由半透明色块改为按分类着色的细竖线，与「时间线」页的时间条同一套视觉语言；并行记录的细线并排显示。日页时间轴上的记录改为只读展示，点按不再弹出编辑面板，记录的新增与修改统一在「时间线」页完成。计划区加宽，计划块文字显示更完整。",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.3",
           "buildVersion": "4",
           "date": "2026-12-05",
@@ -118,6 +127,15 @@
     }
   ],
   "news": [
+    {
+      "title": "Lietae 1.4：时间轴记录改为分类色细线",
+      "identifier": "lietae-1.4-release",
+      "caption": "日页时间轴右侧的实况记录换成按分类着色的细竖线，并行记录并排显示；记录编辑统一收到「时间线」页。",
+      "date": "2026-12-05",
+      "notify": true,
+      "appID": "com.leo.shiji",
+      "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.4"
+    },
     {
       "title": "Lietae 1.3：分钟级时间轴",
       "identifier": "lietae-1.3-release",

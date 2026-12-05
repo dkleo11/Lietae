@@ -27,7 +27,6 @@ struct PlanDayView: View {
     @State private var eveningDraft = ""
     @State private var dayEvents: [TimeEvent] = []
     @State private var loaded = false
-    @State private var eventTarget: EditorTarget?
     @State private var planEditorTarget: PlanEditorTarget?
     /// 时间轴上点黄色待办块 → 编辑这条提醒事项
     @State private var editingTodo: TodoItem?
@@ -150,9 +149,6 @@ struct PlanDayView: View {
                 loaded = true
             }
             reloadEvents()
-        }
-        .sheet(item: $eventTarget) { t in
-            EventEditor(target: t)
         }
         .sheet(item: $planEditorTarget) { t in
             PlanBlockEditor(target: t)
@@ -299,14 +295,6 @@ struct PlanDayView: View {
                 },
                 onEditTodo: { todo in
                     editingTodo = todo
-                },
-                onEditEvent: { event in
-                    eventTarget = EditorTarget(
-                        event: event,
-                        prefillStart: nil,
-                        prefillEnd: nil,
-                        prefillNote: ""
-                    )
                 }
             )
             .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 12, trailing: 6))
@@ -333,7 +321,7 @@ struct PlanDayView: View {
             }
             .textCase(nil)
         } footer: {
-            Text("左侧为计划块，右侧为当天的实况记录；拖动计划块可调整时间。黄色块为当天指定时刻的提醒事项。")
+            Text("左侧为计划块，可拖动调整时间；右侧细线为当天的实况记录，按分类着色。记录的新增与修改请到「时间线」页。黄色块为当天指定时刻的提醒事项。")
         }
         .id("timeline")
     }
@@ -506,8 +494,8 @@ private struct BoardMetrics {
 
     /// 整点刻度列之后是计划区起点
     var planOriginX: CGFloat { Self.scaleWidth + Self.columnGap }
-    /// 计划区约占剩余宽度的 55%
-    var planRegionWidth: CGFloat { max(80, (width - planOriginX) * 0.55) }
+    /// 计划区约占剩余宽度的 68%：记录侧改成细线后只需很窄的一条，余量留给计划块文字
+    var planRegionWidth: CGFloat { max(80, (width - planOriginX) * 0.68) }
     var dividerX: CGFloat { planOriginX + planRegionWidth + 3 }
     var recordOriginX: CGFloat { planOriginX + planRegionWidth + 7 }
     var recordRegionWidth: CGFloat { max(40, width - recordOriginX - 2) }
@@ -568,7 +556,6 @@ struct DayTimelineBoard: View {
     let refreshToken: Int
     let onEditPlan: (PlanItem) -> Void
     let onEditTodo: (TodoItem) -> Void
-    let onEditEvent: (TimeEvent) -> Void
 
     private var nowMinute: Int {
         let comps = LTData.iso.dateComponents([.hour, .minute], from: now)
@@ -835,46 +822,43 @@ struct DayTimelineBoard: View {
 
     @ViewBuilder
     private func recordBlocks(_ m: BoardMetrics, _ spans: [RecordSpan]) -> some View {
-        let laneCount = max(1, (spans.map { $0.lane }.max() ?? 0) + 1)
-        let laneWidth = m.recordRegionWidth / CGFloat(laneCount)
+        let lineWidth: CGFloat = 3
+        // 并行记录紧挨着并排（线宽 3 + 间距 5），而不是把整条记录区等分成几个很宽的槽位：
+        // 单条记录时就是贴着分栏线的一条竖线，与时间线页的横向时间条同一套视觉语言。
+        let lanePitch: CGFloat = 8
         ForEach(spans) { span in
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(span.color.opacity(0.30))
+            // 按分类色画细竖线，与时间线页的横向时间块条同源，只是把方向转成纵向。
+            // 只读：记录的编辑入口统一在「时间线」页，计划页里点不中、也改不动记录。
+            Capsule(style: .continuous)
+                .fill(span.color)
                 .frame(
-                    width: laneCount == 1 ? m.recordRegionWidth : max(6, laneWidth - 1.5),
-                    height: max(2, CGFloat(span.to - span.from) / 60 * BoardMetrics.hourHeight - 0.5)
+                    width: lineWidth,
+                    height: max(3, CGFloat(span.to - span.from) / 60 * BoardMetrics.hourHeight)
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(span.color.opacity(0.55), lineWidth: 0.6)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .onTapGesture { onEditEvent(span.event) }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(span.event.category?.name ?? "未分类")，\(Fmt.minuteRange(Int(span.from), Int(span.to)))")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint("轻点编辑这条记录")
                 .offset(
-                    x: m.recordOriginX + CGFloat(span.lane) * laneWidth,
+                    x: m.recordOriginX + 2 + CGFloat(span.lane) * lanePitch,
                     y: CGFloat(span.from) / 60 * BoardMetrics.hourHeight
+                )
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(
+                    "\(span.event.category?.name ?? "未分类")，\(Fmt.minuteRange(Int(span.from), Int(span.to)))"
                 )
         }
     }
 
     @ViewBuilder
     private func recordEmptyState(_ m: BoardMetrics) -> some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .strokeBorder(
-                Color.secondary.opacity(0.22),
-                style: StrokeStyle(lineWidth: 1, dash: [3, 4])
-            )
-            .frame(width: m.recordRegionWidth, height: BoardMetrics.totalHeight - 8)
-            .offset(x: m.recordOriginX, y: 4)
+        // 空态也走同一条竖线口径：分栏线旁一条浅灰细线，不画整块虚线框
+        Rectangle()
+            .fill(Color.secondary.opacity(0.18))
+            .frame(width: 2, height: BoardMetrics.totalHeight - 8)
+            .offset(x: m.recordOriginX + 3, y: 4)
         Text("未记录")
             .font(.caption2)
             .foregroundStyle(.tertiary)
-            .frame(width: m.recordRegionWidth)
-            .offset(x: m.recordOriginX, y: 12)
+            .frame(width: m.recordRegionWidth, alignment: .leading)
+            .offset(x: m.recordOriginX + 10, y: 12)
     }
 }
 
