@@ -494,8 +494,8 @@ private struct BoardMetrics {
 
     /// 整点刻度列之后是计划区起点
     var planOriginX: CGFloat { Self.scaleWidth + Self.columnGap }
-    /// 计划区约占剩余宽度的 68%：记录侧改成细线后只需很窄的一条，余量留给计划块文字
-    var planRegionWidth: CGFloat { max(80, (width - planOriginX) * 0.68) }
+    /// 计划区约占剩余宽度的 82%：记录侧只是一条细线，余量全部留给计划块文字
+    var planRegionWidth: CGFloat { max(80, (width - planOriginX) * 0.82) }
     var dividerX: CGFloat { planOriginX + planRegionWidth + 3 }
     var recordOriginX: CGFloat { planOriginX + planRegionWidth + 7 }
     var recordRegionWidth: CGFloat { max(40, width - recordOriginX - 2) }
@@ -822,10 +822,10 @@ struct DayTimelineBoard: View {
 
     @ViewBuilder
     private func recordBlocks(_ m: BoardMetrics, _ spans: [RecordSpan]) -> some View {
-        let lineWidth: CGFloat = 3
-        // 并行记录紧挨着并排（线宽 3 + 间距 5），而不是把整条记录区等分成几个很宽的槽位：
+        let lineWidth: CGFloat = 5.5
+        // 并行记录紧挨着并排（线宽 + 间距），而不是把整条记录区等分成几个很宽的槽位：
         // 单条记录时就是贴着分栏线的一条竖线，与时间线页的横向时间条同一套视觉语言。
-        let lanePitch: CGFloat = 8
+        let lanePitch: CGFloat = 12
         ForEach(spans) { span in
             // 按分类色画细竖线，与时间线页的横向时间块条同源，只是把方向转成纵向。
             // 只读：记录的编辑入口统一在「时间线」页，计划页里点不中、也改不动记录。
@@ -852,13 +852,13 @@ struct DayTimelineBoard: View {
         // 空态也走同一条竖线口径：分栏线旁一条浅灰细线，不画整块虚线框
         Rectangle()
             .fill(Color.secondary.opacity(0.18))
-            .frame(width: 2, height: BoardMetrics.totalHeight - 8)
-            .offset(x: m.recordOriginX + 3, y: 4)
+            .frame(width: 4, height: BoardMetrics.totalHeight - 8)
+            .offset(x: m.recordOriginX + 2, y: 4)
         Text("未记录")
             .font(.caption2)
             .foregroundStyle(.tertiary)
             .frame(width: m.recordRegionWidth, alignment: .leading)
-            .offset(x: m.recordOriginX + 10, y: 12)
+            .offset(x: m.recordOriginX + 12, y: 12)
     }
 }
 

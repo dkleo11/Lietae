@@ -34,7 +34,7 @@
             "height": 2622
           },
           {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.4/iphone-day.png",
+            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.5/iphone-day.png",
             "width": 1206,
             "height": 2622
           },
@@ -78,6 +78,15 @@
         ]
       },
       "versions": [
+        {
+          "version": "1.5",
+          "buildVersion": "6",
+          "date": "2026-12-05",
+          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.5/Lietae-1.5.ipa",
+          "size": 3467924,
+          "localizedDescription": "日页时间轴布局微调：计划区由剩余宽度的 68% 提升到 82%，左右分界线右移，计划块长标题显示更完整；实况记录的竖线由 3pt 加粗到 5.5pt，并行记录并排时更清晰。",
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.4",
           "buildVersion": "5",
@@ -127,6 +136,15 @@
     }
   ],
   "news": [
+    {
+      "title": "Lietae 1.5：时间轴分栏线右移、记录线加粗",
+      "identifier": "lietae-1.5-release",
+      "caption": "计划区加宽到剩余宽度的 82%，分界线右移；实况记录的竖线由 3pt 加粗到 5.5pt。",
+      "date": "2026-12-05",
+      "notify": false,
+      "appID": "com.leo.shiji",
+      "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.5"
+    },
     {
       "title": "Lietae 1.4：时间轴记录改为分类色细线",
       "identifier": "lietae-1.4-release",
