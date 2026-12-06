@@ -191,6 +191,18 @@ struct PlanYearView: View {
                 Text(monthRangeText(q))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+                NavigationLink {
+                    PlanQuarterView(quarter: q, year: year)
+                } label: {
+                    Text("季度计划")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                        .foregroundStyle(Color.accentColor)
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
                 Spacer()
             }
             .padding(.horizontal, 14)

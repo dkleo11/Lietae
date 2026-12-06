@@ -37,6 +37,17 @@ struct TodoScreen: View {
         todos.filter { $0.isDone || $0.doneThisRound }
     }
 
+    /// 将来的固定时间事项：一次性、未完成、截止日在今天之后（按整日比较），按截止时刻升序
+    private var upcoming: [TodoItem] {
+        let today = LTData.startOfDay(now)
+        return todos
+            .filter { t in
+                guard t.repeatRule == nil, !t.isDone, let due = t.dueDate else { return false }
+                return LTData.startOfDay(due) > today
+            }
+            .sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -54,8 +65,9 @@ struct TodoScreen: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(active) { todo in
-                        TodoRow(todo: todo, animating: animatingID == todo.id, onEdit: { editing = todo })
-                            .onTapGesture { toggle(todo) }
+                        // 只有点前面的圆圈才切换完成态；行本身留给右滑与长按
+                        TodoRow(todo: todo, animating: animatingID == todo.id,
+                                onEdit: { editing = todo }, onToggle: { toggle(todo) })
                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                 Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
                                     .tint(.blue)
@@ -67,6 +79,25 @@ struct TodoScreen: View {
                     }
                 } header: {
                     Text("待办 · \(active.count)")
+                }
+
+                if !upcoming.isEmpty {
+                    Section {
+                        ForEach(upcoming) { todo in
+                            TodoRow(todo: todo, onEdit: { editing = todo },
+                                    onToggle: { toggle(todo) })
+                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                    Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
+                                        .tint(.blue)
+                                }
+                                .contextMenu { editMenu(todo) }
+                        }
+                        .onDelete { indexSet in
+                            delete(at: indexSet, in: upcoming)
+                        }
+                    } header: {
+                        Text("将来 · \(upcoming.count)")
+                    }
                 }
 
                 if !done.isEmpty {
@@ -85,9 +116,9 @@ struct TodoScreen: View {
                                 }
                             }
                             ForEach(done) { todo in
-                                TodoRow(todo: todo, onEdit: { editing = todo })
-                                    // 已完成的行也能点：一次性待办撤销完成、循环待办撤销本轮
-                                    .onTapGesture { toggle(todo) }
+                                // 已完成的行也只点圆圈切换：一次性待办撤销完成、循环待办撤销本轮
+                                TodoRow(todo: todo, onEdit: { editing = todo },
+                                        onToggle: { toggle(todo) })
                                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                         Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
                                             .tint(.blue)
@@ -121,6 +152,11 @@ struct TodoScreen: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("待办")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    AIEntryButton()
+                }
+            }
             .onReceive(clock) { _ in now = Date() }
             .sheet(isPresented: $editorPresented) {
                 TodoEditor()
@@ -184,6 +220,8 @@ struct TodoRow: View {
     var doneOverride: Bool? = nil
     /// 行尾 ⓘ 按钮的回调（非 nil 时显示）：点它进编辑器，比右滑/长按好发现
     var onEdit: (() -> Void)? = nil
+    /// 圆圈点击回调（非 nil 时只有圆圈切换完成态；行本身不再整行点勾）
+    var onToggle: (() -> Void)? = nil
 
     private var dueText: (String, Color)? {
         guard let due = todo.effectiveDue else { return nil }
@@ -210,18 +248,31 @@ struct TodoRow: View {
     /// 否则一次性看 isDone，循环看本轮是否勾过
     private var doneNow: Bool { doneOverride ?? (todo.isDone || todo.doneThisRound) }
 
+    /// 完成圆圈（含勾选动画叠加层）：只画视觉，命中区由调用方决定
+    private func completionCircle(done: Bool) -> some View {
+        ZStack {
+            CompletionCircle(done: done, size: 21)
+            if animating {
+                CompletionCircle(done: true, size: 21)
+                    .scaleEffect(1.35)
+                    .opacity(0)
+            }
+        }
+        .scaleEffect(animating ? 1.18 : 1)
+    }
+
     var body: some View {
         let done = doneNow || animating
         HStack(spacing: 10) {
-            ZStack {
-                CompletionCircle(done: done, size: 21)
-                if animating {
-                    CompletionCircle(done: true, size: 21)
-                        .scaleEffect(1.35)
-                        .opacity(0)
-                }
+            if let onToggle {
+                // 命中区放大到 38×38 但圆圈视觉不变；不传 onToggle 时（时间线日卡）保持整行点勾
+                completionCircle(done: done)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Circle())
+                    .onTapGesture { onToggle() }
+            } else {
+                completionCircle(done: done)
             }
-            .scaleEffect(animating ? 1.18 : 1)
             Text(todo.title)
                 .strikethrough(done, color: .secondary)
                 .foregroundStyle(done ? .secondary : .primary)
@@ -379,6 +430,14 @@ struct TodoEditor: View {
                         Toggle("结束日期", isOn: $hasRepeatEnd)
                         if hasRepeatEnd {
                             DatePicker("结束于", selection: $repeatEndDate, displayedComponents: .date)
+                            // 循环总次数（只读）：按周期从锚点推到结束日
+                            HStack {
+                                Text("循环次数")
+                                Spacer()
+                                Text("共 \(repeatCount) 次")
+                                    .font(.body.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 } header: {
@@ -413,6 +472,42 @@ struct TodoEditor: View {
         guard hasTime else { return d }
         let dc = Calendar.current.dateComponents([.hour, .minute], from: dueTime)
         return Calendar.current.date(bySettingHour: dc.hour ?? 0, minute: dc.minute ?? 0, second: 0, of: d) ?? d
+    }
+
+    /// 循环单位对应的日历分量
+    private var repeatComponent: Calendar.Component? {
+        switch repeatUnit {
+        case "hour": return .hour
+        case "day": return .day
+        case "week": return .weekOfYear
+        case "month": return .month
+        case "year": return .year
+        default: return nil
+        }
+    }
+
+    /// 循环总次数（只读）：锚点 = 上次完成 → 截止日 → 创建时间，新建时用表单合成的截止日；
+    /// 从锚点按周期逐次推算，统计不晚于结束日的轮次（首轮算 1 次），上限 9999 防死循环
+    private var repeatCount: Int {
+        guard hasRepeat, hasRepeatEnd, let component = repeatComponent else { return 0 }
+        let anchor: Date
+        if let todo {
+            anchor = todo.lastDoneDate ?? todo.dueDate ?? todo.createdAt ?? Date()
+        } else {
+            anchor = composedDue ?? Date()
+        }
+        let endDay = LTData.startOfDay(repeatEndDate)
+        guard LTData.startOfDay(anchor) <= endDay else { return 0 }
+        let step = max(1, repeatEvery)
+        var count = 0
+        var cursor = anchor
+        while count < 9999, LTData.startOfDay(cursor) <= endDay {
+            count += 1
+            guard let next = Calendar.current.date(byAdding: component, value: step, to: cursor),
+                  next > cursor else { break }
+            cursor = next
+        }
+        return count
     }
 
     private func save() {

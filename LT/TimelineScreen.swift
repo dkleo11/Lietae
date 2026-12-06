@@ -37,8 +37,14 @@ struct TimelineScreen: View {
     @State private var editorTarget: EditorTarget?
     /// 长按日卡里的待办 → 编辑（非 nil 时弹待办编辑器）
     @State private var editingTodo: TodoItem?
+    /// 今日计划卡的「调整顺序」：未排时段条目的手动排序面板（与计划页共用 PlanOrderSheet）
+    @State private var showOrderSheet = false
+    @State private var orderItems: [PlanItem] = []
     /// 加号弹出的「选分类开始计时」面板
     @State private var showStartPicker = false
+    /// 刚结束上一条记录的时刻：紧接着选下一项时，新记录从这一刻开始，
+    /// 消除「点结束」到「选下一项」之间几秒钟的未记录空档
+    @State private var pendingChainStart: Date?
     /// 时间线排序：true=正序（0点→24点），false=倒序（24点→0点）
     @State private var ascending = true
     /// 结束计时后强制重算 body：@FetchRequest 不会因属性原地修改（end: nil → Date）刷新视图
@@ -238,6 +244,9 @@ struct TimelineScreen: View {
             .navigationTitle("时间线")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    AIEntryButton()
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         editorTarget = EditorTarget(
@@ -254,7 +263,10 @@ struct TimelineScreen: View {
             .sheet(item: $editorTarget) { target in
                 EventEditor(target: target)
             }
-            .sheet(isPresented: $showStartPicker) {
+            .sheet(isPresented: $showStartPicker, onDismiss: {
+                // 关面板不选 = 这段空档真实存在，保持未记录
+                pendingChainStart = nil
+            }) {
                 StartCategoryPicker { c in
                     start(c)
                     showStartPicker = false
@@ -263,6 +275,10 @@ struct TimelineScreen: View {
             }
             .sheet(item: $editingTodo) { todo in
                 TodoEditor(todo: todo)
+            }
+            // 今日计划卡「调整顺序」：复用计划页同一面板，拖完即写 sortOrder，两处顺序同步
+            .sheet(isPresented: $showOrderSheet) {
+                PlanOrderSheet(items: orderItems)
             }
         }
     }
@@ -283,6 +299,8 @@ struct TimelineScreen: View {
                 if a.startMinuteResolved != b.startMinuteResolved {
                     return a.startMinuteResolved < b.startMinuteResolved
                 }
+                // 未排时段的条目按手动排序值，同值再按文字兜底
+                if !aScheduled, a.sortOrder != b.sortOrder { return a.sortOrder < b.sortOrder }
                 return a.text < b.text
             }
     }
@@ -293,12 +311,31 @@ struct TimelineScreen: View {
         let points = dayPlans(d)
         if !points.isEmpty {
             let done = points.filter { $0.isDone }.count
+            // 未排时段 ≥2 条才给排序入口：一条没有可调的顺序，已排时段的先后由时间轴决定。
+            // dayPlans 已按 sortOrder→text 排好，这里过滤后顺序不变，与计划页看到的一致。
+            let unscheduled = points.filter { !$0.isScheduled }
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
+                HStack(spacing: 8) {
                     Text(isToday(d) ? "今日计划" : "当日计划")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
+                    if unscheduled.count >= 2 {
+                        Button {
+                            orderItems = unscheduled
+                            showOrderSheet = true
+                        } label: {
+                            Text("调整顺序")
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                .foregroundStyle(Color.accentColor)
+                                .fixedSize()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("调整未排时段的顺序")
+                    }
                     Text("\(done)/\(points.count)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -562,9 +599,19 @@ struct TimelineScreen: View {
         if let r = running {
             r.end = max(Date(), r.start ?? Date())
         }
+        let now = Date()
+        // 链式开始：从上一条的结束时刻接续（10 分钟内选下一项才算接续，
+        // 更久视为用户中途离开，空档保留为未记录）
+        let chainStart: Date
+        if let pending = pendingChainStart, now.timeIntervalSince(pending) <= 600 {
+            chainStart = pending
+        } else {
+            chainStart = now
+        }
+        pendingChainStart = nil
         let e = TimeEvent(context: context)
         e.id = UUID()
-        e.start = Date()
+        e.start = chainStart
         e.note = ""
         e.category = c
         LTData.save(context)
@@ -579,6 +626,8 @@ struct TimelineScreen: View {
     private func stopAndPick() {
         if let r = running {
             r.end = max(Date(), r.start ?? Date())
+            // 记下这次结束的真实时刻：紧接着选中的下一项从这一刻开始（见 start(_:)）
+            pendingChainStart = r.end
             LTData.save(context)
             runningTick &+= 1 // 触发 body 重算，RunningCard 立即消失
             Haptics.success()

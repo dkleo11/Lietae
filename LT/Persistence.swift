@@ -79,9 +79,18 @@ extension TimeCategory {
     var isSubcategory: Bool { parent != nil }
     /// 顶级祖先（两级层级下：子分类的父，或自身）
     var topLevelParent: TimeCategory { parent ?? self }
-    /// 按 order 排好序的子分类
+    /// 按 order → name → id 排好序的子分类（稳定全序）。
+    /// 只按 order 排时，同父下新建的子分类 order 可能全是同一个值（历史数据 / 外部导入），
+    /// Swift 的 sorted 不是稳定排序，每次重算（例如编辑任意一条记录后列表刷新）
+    /// 顺序都可能变；末尾用 id 兜底成全序，任何情况下顺序都一致。
     var sortedChildren: [TimeCategory] {
-        ((children as? Set<TimeCategory>) ?? []).sorted { $0.order < $1.order }
+        ((children as? Set<TimeCategory>) ?? []).sorted { a, b in
+            if a.order != b.order { return a.order < b.order }
+            if a.name != b.name { return a.name < b.name }
+            let aid = a.id?.uuidString ?? String(describing: a.objectID)
+            let bid = b.id?.uuidString ?? String(describing: b.objectID)
+            return aid < bid
+        }
     }
     /// 层级显示名：子分类显示「父·子」，顶级显示自身名
     var hierarchicalName: String {
@@ -139,6 +148,9 @@ extension PlanItem {
     @NSManaged var startMinute: Int16
     /// 结束时刻（当天 0 点起的分钟数，startMinute+5…1440），-1 = 未安排具体时间
     @NSManaged var endMinute: Int16
+    /// 手动排列顺序（日计划页「调整顺序」用；同一天内数值小的在前）。
+    /// 旧库轻量迁移默认 0，未排时段的条目在 sortOrder 相同时再按文字排序兜底。
+    @NSManaged var sortOrder: Int32
 
     /// 兼容旧数据的开始分钟：没有 startMinute 时按整数小时兜底
     var startMinuteResolved: Int {
@@ -188,6 +200,7 @@ extension PlanItem {
         hour = -1
         startMinute = -1
         endMinute = -1
+        sortOrder = 0
     }
 }
 
@@ -479,6 +492,8 @@ enum LTModel {
             // 分钟级时段（默认 -1 = 未排）：轻量迁移补列，旧数据读取走 hour 兜底
             attr("startMinute", .integer16AttributeType, defaultValue: -1),
             attr("endMinute", .integer16AttributeType, defaultValue: -1),
+            // 手动排列顺序（日计划页「调整顺序」）：默认 0 = 未手动排序
+            attr("sortOrder", .integer32AttributeType, defaultValue: 0),
         ]
 
         let todo = NSEntityDescription()

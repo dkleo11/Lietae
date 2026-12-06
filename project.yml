@@ -19,8 +19,8 @@ targets:
       path: LT/Info.plist
       properties:
         CFBundleDisplayName: Lietae
-        CFBundleShortVersionString: "1.5"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "2.0.0"
+        CFBundleVersion: "7"
         # 备选应用图标：设置 › 应用图标 里可切换（PNG 在 bundle 根，文件名 = 这里的 key）
         CFBundleIcons:
           CFBundleAlternateIcons:
@@ -33,6 +33,9 @@ targets:
             IconLines:
               CFBundleIconFiles: [IconLines]
               UIPrerenderedIcon: false
+            IconDarkGlass:
+              CFBundleIconFiles: [IconDarkGlass]
+              UIPrerenderedIcon: false
         UILaunchScreen: {}
         # 让「文件」App 的「我的 iPhone」下显示「Lietae」文件夹，
         # 导出的备份 JSON 才能被用户找到（导入时也才能选中）。
@@ -41,6 +44,12 @@ targets:
         # EventKit 权限说明（iOS 17 完整读写权限弹窗文案）
         NSCalendarsFullAccessUsageDescription: 同步读取系统日历事件并导出时间记录到日历
         NSRemindersFullAccessUsageDescription: 同步读取系统提醒事项并导出待办到提醒事项
+        # AI 助手语音输入（SFSpeechRecognizer + AVAudioEngine）
+        NSSpeechRecognitionUsageDescription: 用语音向 AI 助手说出你的记录、待办与统计问题
+        NSMicrophoneUsageDescription: 语音输入时需要麦克风采集你的说话内容
+        # 只放行本机 HTTP（dev 假模型用），公网仍强制 HTTPS
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:

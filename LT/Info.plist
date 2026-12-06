@@ -21,6 +21,15 @@
 				<key>UIPrerenderedIcon</key>
 				<false/>
 			</dict>
+			<key>IconDarkGlass</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>IconDarkGlass</string>
+				</array>
+				<key>UIPrerenderedIcon</key>
+				<false/>
+			</dict>
 			<key>IconLines</key>
 			<dict>
 				<key>CFBundleIconFiles</key>
@@ -50,15 +59,24 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.5</string>
+	<string>2.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>6</string>
+	<string>7</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>同步读取系统日历事件并导出时间记录到日历</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>语音输入时需要麦克风采集你的说话内容</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>同步读取系统提醒事项并导出待办到提醒事项</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用语音向 AI 助手说出你的记录、待办与统计问题</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>

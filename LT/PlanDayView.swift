@@ -37,6 +37,8 @@ struct PlanDayView: View {
     private let liveTicker = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     /// 非 TimeEvent 的原地修改（如计划要点勾选、拖动改时间）也要重绘本页的聚合视图
     @State private var rowRefresh = 0
+    /// 未排时段条目的手动排序面板
+    @State private var showOrderSheet = false
 
     init(date: Date) {
         self.date = date
@@ -74,8 +76,12 @@ struct PlanDayView: View {
 
     private var unscheduledItems: [PlanItem] {
         // 口径统一走 isScheduled：只有 startMinute 与 hour 都为 -1 才算未排时段，
-        // 避免同步/导入产生 hour 与 startMinute 不一致时，同一条计划在未排列表与时间轴重复出现
-        items.filter { !$0.isScheduled }
+        // 避免同步/导入产生 hour 与 startMinute 不一致时，同一条计划在未排列表与时间轴重复出现。
+        // 展示顺序走手动排序值升序；旧数据按文字兜底（并列时顺序仍然确定，不会随重算跳动）
+        items.filter { !$0.isScheduled }.sorted {
+            if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
+            return $0.text < $1.text
+        }
     }
 
     // MARK: - 顶部摘要
@@ -155,6 +161,9 @@ struct PlanDayView: View {
         }
         .sheet(item: $editingTodo) { t in
             TodoEditor(todo: t)
+        }
+        .sheet(isPresented: $showOrderSheet) {
+            PlanOrderSheet(items: unscheduledItems)
         }
         .onReceive(liveTicker) { _ in
             if isToday { now = Date() }
@@ -250,7 +259,27 @@ struct PlanDayView: View {
                 }
             }
         } header: {
-            Label("日计划要点", systemImage: "square.and.pencil")
+            HStack(spacing: 8) {
+                Label("日计划要点", systemImage: "square.and.pencil")
+                Spacer(minLength: 0)
+                // 未排时段 ≥2 条时才出现排序入口：一条没有可调的顺序，已排时段的先后由时间轴决定
+                if unscheduledItems.count >= 2 {
+                    Button {
+                        showOrderSheet = true
+                    } label: {
+                        Text("调整顺序")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                            .foregroundStyle(Color.accentColor)
+                            .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("调整未排时段的顺序")
+                }
+            }
+            .textCase(nil)
         } footer: {
             if items.isEmpty && newPoint.isEmpty {
                 Text("写下今天要做的事，完成后逐条勾选。")
@@ -443,6 +472,8 @@ struct PlanDayView: View {
         item.text = text
         item.isDone = false
         item.clearSchedule()
+        // 追加到当天末尾：当天已有条目的最大排序值 +1（当天还没有条目时为 0）
+        item.sortOrder = (items.map { $0.sortOrder }.max() ?? -1) + 1
         LTData.save(context)
         newPoint = ""
         Haptics.light()
@@ -1323,5 +1354,69 @@ struct PlanBlockEditor: View {
         LTData.save(context)
         Haptics.success()
         dismiss()
+    }
+}
+
+// MARK: - 未排时段排序面板
+
+/// 拖动手动排序：List + `.onMove`，并用 `.environment(\.editMode, .constant(.active))`
+/// 让拖拽把手常显（不需要用户再点「编辑」）。
+/// 拖动松手后按 0,1,2… 重写 sortOrder 并立刻落库，日页与时间线「今日计划」卡看到的是同一顺序。
+/// 行数据取进入面板那一刻的快照（@State rows）：拖拽过程中不跟随 @FetchRequest 重排，
+/// 松手写库后本地数组已是最终顺序，界面不会跳。
+/// 非 private：时间线页的「今日计划」卡也复用这个面板（同一个 sortOrder 口径）。
+struct PlanOrderSheet: View {
+    @Environment(\.managedObjectContext) private var context
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var rows: [PlanItem]
+
+    init(items: [PlanItem]) {
+        _rows = State(initialValue: items)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 4) {
+                // 说明文字放在 List 上方：放进 List 行会被最小行高撑出一圈空白
+                Text("按住右侧把手拖动，调整未排时段的先后顺序。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+
+                List {
+                    ForEach(rows) { item in
+                        HStack(spacing: 10) {
+                            CompletionCircle(done: item.isDone, size: 20)
+                            Text(item.text)
+                                .foregroundStyle(item.isDone ? Color.secondary : Color.primary)
+                        }
+                    }
+                    .onMove(perform: move)
+                }
+                .environment(\.editMode, .constant(.active))
+            }
+            .navigationTitle("调整顺序")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+
+    /// 拖动结果立刻落库：整组按新顺序重写 sortOrder（0,1,2…）
+    private func move(from source: IndexSet, to destination: Int) {
+        rows.move(fromOffsets: source, toOffset: destination)
+        for (index, item) in rows.enumerated() {
+            // 云同步 / 清空可能已删掉某条：脱离 context 后写入会被静默丢弃
+            guard item.managedObjectContext != nil else { continue }
+            item.sortOrder = Int32(index)
+        }
+        LTData.save(context)
+        Haptics.light()
     }
 }

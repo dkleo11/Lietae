@@ -83,6 +83,8 @@ struct BackupPlanItem: Codable {
     /// 分钟级时段（v2 起）：旧备份没有 → 解码为 nil，导入时按 hour 兜底
     var startMinute: Int? = nil
     var endMinute: Int? = nil
+    /// 手动排列顺序（日计划页「调整顺序」）：旧备份没有 → nil，导入按 0
+    var sortOrder: Int? = nil
     var updatedAt: Date?
 }
 
@@ -196,6 +198,7 @@ enum DataTransfer {
                     hour: Int($0.hour),
                     startMinute: $0.startMinute >= 0 ? Int($0.startMinute) : nil,
                     endMinute: $0.endMinute >= 0 ? Int($0.endMinute) : nil,
+                    sortOrder: Int($0.sortOrder),
                     updatedAt: $0.updatedAt
                 )
             },
@@ -347,6 +350,7 @@ enum DataTransfer {
                 p.startMinute = b.hour >= 0 ? Int16(clamping: b.hour * 60) : -1
                 p.endMinute = b.hour >= 0 ? Int16(clamping: min(1440, b.hour * 60 + 60)) : -1
             }
+            p.sortOrder = Int32(clamping: b.sortOrder ?? 0)
             p.updatedAt = b.updatedAt ?? Date()
         }
 

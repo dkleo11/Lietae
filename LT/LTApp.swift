@@ -17,6 +17,8 @@ struct LTApp: App {
                 .modifier(SystemSyncLifecycle(context: persistence.container.viewContext))
                 // iCloud Drive 数据同步接线：启动 / 前后台 / 30 秒轮询（是否启用由云同步开关决定）
                 .modifier(CloudSyncLifecycle(context: persistence.container.viewContext))
+                // 更新检查接线：启动 / 回前台时自动检查，发现新版本弹一次提示
+                .modifier(UpdateCheckLifecycle())
         }
     }
 }

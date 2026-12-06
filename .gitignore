@@ -14,6 +14,7 @@ xcuserdata/
 
 # 验收截图与日志
 verify-*.png
+verify/
 *.log
 
 # 设计源文件与验收产物（本地保留，不入库）
@@ -22,6 +23,7 @@ verify-notifications/
 DEV-README.md
 Lietae-*.ipa
 IT.blend
+IT.blend1
 LT.png
 Lietae_LiquidGlass_*.png
 llcz1.png

@@ -173,6 +173,9 @@ struct MonthBoard: View {
         }
         .toolbar {
             if isRoot {
+                ToolbarItem(placement: .topBarLeading) {
+                    AIEntryButton()
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         PlanYearView(year: LTData.yearStart(of: Date()))

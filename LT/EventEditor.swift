@@ -1,3 +1,4 @@
+import CoreData
 import SwiftUI
 
 struct EditorTarget: Identifiable {
@@ -20,9 +21,12 @@ struct EventEditor: View {
     @State private var note: String
     @State private var confirmDelete = false
     @State private var showSplitSheet = false
-    /// 时长选择（精确到分钟），修改后自动换算结束时间
-    @State private var durationHours: Int
-    @State private var durationMinutes: Int
+    /// 待合并的相邻记录（非 nil 时弹出合并确认）
+    @State private var pendingMerge: TimeEvent?
+    @State private var showMergeAlert = false
+    /// 与新区间重叠、保存前需要确认覆盖的其它记录
+    @State private var pendingOverwrite: [TimeEvent] = []
+    @State private var showOverwriteAlert = false
 
     @FetchRequest(sortDescriptors: [NSSortDescriptor(key: "order", ascending: true)])
     private var categories: FetchedResults<TimeCategory>
@@ -43,6 +47,9 @@ struct EventEditor: View {
     private let isNew: Bool
     /// 编辑的是正在计时的事件（end == nil）：保存时保持计时中，不能写入结束时间
     private let wasRunning: Bool
+    /// 相邻记录（并入上一条 / 下一条）：init 里用一次 fetch 取本记录前后 1 天窗口内已结束的其它记录
+    private let previousEvent: TimeEvent?
+    private let nextEvent: TimeEvent?
 
     init(target: EditorTarget) {
         self.target = target
@@ -53,9 +60,6 @@ struct EventEditor: View {
             _start = State(initialValue: e.start ?? Date())
             _end = State(initialValue: e.end ?? Date())
             _note = State(initialValue: e.note)
-            let secs = max(60, (e.end ?? Date()).timeIntervalSince(e.start ?? Date()))
-            _durationHours = State(initialValue: min(23, Int(secs) / 3600))
-            _durationMinutes = State(initialValue: (Int(secs) / 60) % 60)
         } else {
             let s = target.prefillStart ?? Date().addingTimeInterval(-1800)
             let en = target.prefillEnd ?? Date()
@@ -63,9 +67,25 @@ struct EventEditor: View {
             _start = State(initialValue: s)
             _end = State(initialValue: en > s ? en : s.addingTimeInterval(1800))
             _note = State(initialValue: target.prefillNote)
-            let secs = max(60, (en > s ? en : s.addingTimeInterval(1800)).timeIntervalSince(s))
-            _durationHours = State(initialValue: min(23, Int(secs) / 3600))
-            _durationMinutes = State(initialValue: (Int(secs) / 60) % 60)
+        }
+
+        // 相邻记录只认已结束的（计时中的记录不能合并）：上一条 = 起点早于本记录起点中最晚的，
+        // 下一条 = 起点晚于本记录终点中最早的。一次 fetch 限定在本记录前后各 1 天窗口内。
+        if let e = target.event, e.end != nil, let s = e.start, let en = e.end,
+           let ctx = e.managedObjectContext {
+            let request = NSFetchRequest<TimeEvent>(entityName: "TimeEvent")
+            request.sortDescriptors = [NSSortDescriptor(key: "start", ascending: true)]
+            request.predicate = NSPredicate(
+                format: "end != nil AND start >= %@ AND start <= %@",
+                LTData.addDays(s, -1) as NSDate,
+                LTData.addDays(en, 1) as NSDate
+            )
+            let others = ((try? ctx.fetch(request)) ?? []).filter { $0 !== e }
+            self.previousEvent = others.last { ($0.start ?? .distantPast) < s }
+            self.nextEvent = others.first { ($0.start ?? .distantFuture) > en }
+        } else {
+            self.previousEvent = nil
+            self.nextEvent = nil
         }
     }
 
@@ -107,7 +127,8 @@ struct EventEditor: View {
                 }
 
                 Section("时间") {
-                    DatePicker("开始", selection: $start)
+                    // 只编辑时/分，秒数保留在绑定里（见 timeOnly 绑定）
+                    DatePicker("开始", selection: startBinding, displayedComponents: [.hourAndMinute])
                     if wasRunning {
                         // 计时中的事件不显示结束选择器，避免保存时被写入结束时间
                         HStack {
@@ -118,36 +139,18 @@ struct EventEditor: View {
                                 .foregroundStyle(.tint)
                         }
                     } else {
+                        // 时长只读展示：只保留查看，仍不提供调节（改时长靠改开始/结束时间）
                         HStack {
                             Text("时长")
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Picker("小时", selection: $durationHours) {
-                                ForEach(0..<24, id: \.self) { Text("\($0) 时") }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: 62)
-                            Picker("分钟", selection: $durationMinutes) {
-                                ForEach(0..<60, id: \.self) { Text("\($0) 分") }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: 62)
-                        }
-                        HStack {
-                            Text("结束")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(Fmt.clock(end))
+                            Text(Fmt.duration(max(0, end.timeIntervalSince(start))))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
+                        DatePicker("结束", selection: endBinding, displayedComponents: [.hourAndMinute])
                     }
                 }
-                .onChange(of: start) { if !wasRunning { syncEndFromDuration() } }
-                .onChange(of: durationHours) { if !wasRunning { syncEndFromDuration() } }
-                .onChange(of: durationMinutes) { if !wasRunning { syncEndFromDuration() } }
 
                 Section("备注") {
                     TextField("这段时间在做什么（可不填）", text: $note, axis: .vertical)
@@ -170,13 +173,41 @@ struct EventEditor: View {
                     }
                 }
 
+                if !isNew && !wasRunning {
+                    Section {
+                        Button {
+                            requestMerge(previousEvent)
+                        } label: {
+                            // 可合并时才用蓝色；不可合并（无相邻记录）保持系统灰，避免看着能点却没反应
+                            Label("并入上一条", systemImage: "arrow.triangle.merge")
+                                .foregroundStyle(previousEvent == nil ? Color.secondary : Color.blue)
+                        }
+                        .tint(.blue)
+                        .disabled(previousEvent == nil)
+                        Button {
+                            requestMerge(nextEvent)
+                        } label: {
+                            Label("并入下一条", systemImage: "arrow.triangle.merge")
+                                .foregroundStyle(nextEvent == nil ? Color.secondary : Color.blue)
+                        }
+                        .tint(.blue)
+                        .disabled(nextEvent == nil)
+                    } header: {
+                        Text("合并")
+                    } footer: {
+                        Text("合并后以本记录的分类和备注为准，另一条会被删除。")
+                    }
+                }
+
                 if !isNew {
                     Section {
                         Button(role: .destructive) {
                             confirmDelete = true
                         } label: {
                             Label("删除这条记录", systemImage: "trash")
+                                .foregroundStyle(.red)
                         }
+                        .tint(.red)
                         .confirmationDialog(
                             "删除后无法恢复，确认删除？",
                             isPresented: $confirmDelete,
@@ -204,32 +235,243 @@ struct EventEditor: View {
                     performSplit(points)
                 }
             }
+            .alert("合并记录", isPresented: $showMergeAlert) {
+                Button("合并", role: .destructive) { applyMerge() }
+                Button("取消", role: .cancel) { pendingMerge = nil }
+            } message: {
+                Text(mergeMessage)
+            }
+            .alert("时间重叠", isPresented: $showOverwriteAlert) {
+                Button("覆盖", role: .destructive) { applyOverwrite() }
+                Button("取消", role: .cancel) { pendingOverwrite = [] }
+            } message: {
+                Text(overwriteMessage)
+            }
         }
     }
 
-    /// 时长（小时/分钟）或开始时间变化后，重新换算结束时间
-    private func syncEndFromDuration() {
-        if durationHours == 0 && durationMinutes == 0 {
-            durationMinutes = 1 // 最短 1 分钟；onChange 会再次回调本函数
-            return
-        }
-        end = start.addingTimeInterval(
-            TimeInterval(durationHours * 3600 + durationMinutes * 60)
+    // MARK: - 时间绑定（保留秒）
+
+    /// 只把 DatePicker 选出的时/分合并回原 Date，年月日与秒一律沿用原值：
+    /// 几秒长的记录被编辑后，秒数不会被「只显示时分」的选择器抹成整分钟
+    private func timeOnly(_ source: Binding<Date>) -> Binding<Date> {
+        Binding(
+            get: { source.wrappedValue },
+            set: { picked in
+                let cal = Calendar.current
+                let original = source.wrappedValue
+                let day = cal.dateComponents([.year, .month, .day], from: original)
+                let time = cal.dateComponents([.hour, .minute], from: picked)
+                var comps = DateComponents()
+                comps.year = day.year
+                comps.month = day.month
+                comps.day = day.day
+                comps.hour = time.hour
+                comps.minute = time.minute
+                comps.second = cal.component(.second, from: original)
+                source.wrappedValue = cal.date(from: comps) ?? picked
+            }
         )
     }
 
+    private var startBinding: Binding<Date> { timeOnly($start) }
+    private var endBinding: Binding<Date> { timeOnly($end) }
+
+    // MARK: - 保存
+
     private func save() {
-        let e = target.event ?? TimeEvent(context: context)
-        if target.event == nil { e.id = UUID() }
-        e.note = note
-        e.start = start
-        if wasRunning {
-            e.end = nil // 编辑备注/分类不改变计时中状态
-        } else {
-            e.end = max(end, start.addingTimeInterval(60))
+        // 表单打开期间记录可能被云同步删除：对象已脱离 context 时任何写入都会被 Core Data 静默丢弃。
+        // 此时若继续走重叠裁剪，会只裁掉别的记录、本记录却写不进去（半截状态）。
+        if let e = target.event, e.managedObjectContext == nil {
+            dismiss()
+            return
         }
+        if wasRunning {
+            // 编辑备注/分类不改变计时中状态（end 保持 nil）
+            persist(target.event, start: start, end: nil)
+            return
+        }
+        let newStart = start
+        let newEnd = max(end, start)
+        let overlaps = newlyOverwrittenEvents(from: newStart, to: newEnd)
+        guard overlaps.isEmpty else {
+            // 与已有记录重叠：不直接保存，先弹系统提示，确认后再裁剪被覆盖的记录
+            pendingOverwrite = overlaps
+            showOverwriteAlert = true
+            return
+        }
+        persist(target.event, start: newStart, end: newEnd)
+    }
+
+    /// 本记录编辑前的时间窗（新建记录为 nil）
+    private var originalSpan: (start: Date, end: Date)? {
+        guard let e = target.event, let s = e.start, let en = e.end else { return nil }
+        return (s, en)
+    }
+
+    /// 这次编辑「新压住」的其它已结束记录。
+    /// 只有覆盖范围比改动前更大才算被这次调整覆盖：Lietae 本身允许并行记录（多条同时进行），
+    /// 编辑一条本来就和别的记录重叠的记录（哪怕只是改备注）时不能把并行的那条当被覆盖砍掉。
+    private func newlyOverwrittenEvents(from newStart: Date, to newEnd: Date) -> [TimeEvent] {
+        let overlapping = overlappingEvents(from: newStart, to: newEnd)
+        guard let old = originalSpan else { return overlapping }
+        return overlapping.filter { o in
+            let before = Self.overlapSeconds(o, from: old.start, to: old.end)
+            let after = Self.overlapSeconds(o, from: newStart, to: newEnd)
+            return after > before + 0.5
+        }
+    }
+
+    /// 其它记录与给定时间窗的重叠秒数
+    private static func overlapSeconds(_ event: TimeEvent, from start: Date, to end: Date) -> TimeInterval {
+        guard let s = event.start, let e = event.end, s < end, e > start else { return 0 }
+        return max(0, min(e, end).timeIntervalSince(max(s, start)))
+    }
+
+    /// 统一落库：end 为 nil 表示仍在计时中；分类与备注取表单当前值
+    private func persist(_ event: TimeEvent?, start newStart: Date, end newEnd: Date?) {
+        // 目标对象已被删除（如云同步合并）：不写、不建新对象、不保存，直接关闭
+        if let event, event.managedObjectContext == nil {
+            dismiss()
+            return
+        }
+        let e = event ?? TimeEvent(context: context)
+        if event == nil { e.id = UUID() }
+        e.start = newStart
+        e.end = newEnd
+        e.note = note
         e.category = category
         LTData.save(context)
+        Haptics.success()
+        dismiss()
+    }
+
+    /// 与新区间重叠的其它已结束记录（排除自身；取前后各 1 天窗口，计时中的记录不参与覆盖）
+    private func overlappingEvents(from newStart: Date, to newEnd: Date) -> [TimeEvent] {
+        // 零时长记录（开始=结束）覆盖不了任何东西：没有正区间可谈。
+        // 不能把「包含这一瞬」的既有记录当被覆盖弹删除确认（用户只是把时分调成了同一刻）。
+        guard newEnd > newStart else { return [] }
+        let request = NSFetchRequest<TimeEvent>(entityName: "TimeEvent")
+        request.sortDescriptors = [NSSortDescriptor(key: "start", ascending: true)]
+        request.predicate = NSPredicate(
+            format: "end != nil AND start >= %@ AND start <= %@",
+            LTData.addDays(newStart, -1) as NSDate,
+            LTData.addDays(newEnd, 1) as NSDate
+        )
+        let all = (try? context.fetch(request)) ?? []
+        let current = target.event
+        return all.filter { o in
+            if let current, o === current { return false }
+            guard let os = o.start, let oe = o.end else { return false }
+            return os < newEnd && oe > newStart
+        }
+    }
+
+    /// 覆盖提示正文：逐条列出现有记录与覆盖后保留的区间
+    private var overwriteMessage: String {
+        let newStart = start
+        let newEnd = max(end, start)
+        let lines: [String] = pendingOverwrite.compactMap { o in
+            guard let os = o.start, let oe = o.end else { return nil }
+            let name = o.category?.name ?? "未分类"
+            let label = o.note.isEmpty ? "「\(name)」" : "「\(name)／\(o.note)」"
+            let range = "\(Fmt.clock(os))–\(Fmt.clock(oe))"
+            let keep: String
+            if os >= newStart && oe <= newEnd {
+                keep = "将被删除"
+            } else if os < newStart && oe <= newEnd {
+                keep = "将保留 \(Fmt.clock(os))–\(Fmt.clock(newStart))"
+            } else if os >= newStart && oe > newEnd {
+                keep = "将保留 \(Fmt.clock(newEnd))–\(Fmt.clock(oe))"
+            } else {
+                keep = "将保留 \(Fmt.clock(os))–\(Fmt.clock(newStart)) 与 \(Fmt.clock(newEnd))–\(Fmt.clock(oe))"
+            }
+            return "\(label)\(range)：\(keep)"
+        }
+        let body = lines.isEmpty ? "新的时间与已有记录重叠。" : lines.joined(separator: "\n")
+        return body + "\n\n确认后以本记录的时间为准。"
+    }
+
+    /// 确认覆盖：按本记录的新区间裁剪被覆盖的记录，再保存本记录
+    private func applyOverwrite() {
+        // 弹窗期间本记录可能已被云同步删除：先确认目标还在，避免只裁掉别的记录却丢本记录
+        if let e = target.event, e.managedObjectContext == nil {
+            pendingOverwrite = []
+            dismiss()
+            return
+        }
+        let newStart = start
+        let newEnd = max(end, start)
+        for o in pendingOverwrite { trim(o, start: newStart, end: newEnd) }
+        pendingOverwrite = []
+        persist(target.event, start: newStart, end: newEnd)
+    }
+
+    /// 裁剪口径以本记录为准
+    private func trim(_ o: TimeEvent, start newStart: Date, end newEnd: Date) {
+        guard !o.isDeleted, o.managedObjectContext != nil,
+              let os = o.start, let oe = o.end else { return }
+        if os >= newStart && oe <= newEnd {
+            // 完全落在新区间内：先清系统日历映射（顺手记墓碑）再删，否则同步会把它导回来
+            if let uuid = o.id?.uuidString { EventKitSync.shared.unmapEvent(uuid) }
+            context.delete(o)
+        } else if os < newStart && oe <= newEnd {
+            o.end = newStart // 尾巴被覆盖：保留头段
+        } else if os >= newStart && oe > newEnd {
+            o.start = newEnd // 头被覆盖：保留尾段
+        } else if os < newStart && oe > newEnd {
+            // 新区间落在对方中间：头段留在原记录，尾段另建一条（新 UUID、同分类与备注）
+            o.end = newStart
+            let tail = TimeEvent(context: context)
+            tail.id = UUID()
+            tail.start = newEnd
+            tail.end = oe
+            tail.note = o.note
+            tail.category = o.category
+        }
+    }
+
+    // MARK: - 合并
+
+    /// 点合并入口：先弹系统确认，确认后才改库
+    private func requestMerge(_ other: TimeEvent?) {
+        guard other != nil else { return }
+        pendingMerge = other
+        showMergeAlert = true
+    }
+
+    private var mergeMessage: String {
+        guard let o = pendingMerge, let os = o.start, let oe = o.end else { return "" }
+        let name = o.category?.name ?? "未分类"
+        let label = o.note.isEmpty ? "「\(name)」" : "「\(name)／\(o.note)」"
+        return "将把\(label)的 \(Fmt.clock(os))–\(Fmt.clock(oe)) 并入本记录，确认？"
+    }
+
+    /// 以本记录为准合并：保留本对象（id/分类/备注不变），时间取两条并集，相邻记录删除
+    private func applyMerge() {
+        // 两个对象都可能被云同步删除：本记录脱离 context 时写属性会被静默丢弃，
+        // 而相邻记录已被 delete —— 会只剩「删掉了一条、本记录没变」的半截结果
+        guard let current = target.event, current.managedObjectContext != nil,
+              let o = pendingMerge, o.managedObjectContext != nil,
+              let os = o.start, let oe = o.end else {
+            pendingMerge = nil
+            dismiss()
+            return
+        }
+        let mergedStart = min(start, os)
+        let mergedEnd = max(end, oe)
+        current.start = mergedStart
+        current.end = mergedEnd
+        current.note = note
+        current.category = category
+        // 表单状态与写入后的记录保持一致
+        start = mergedStart
+        end = mergedEnd
+        // 先清系统日历映射（顺手记墓碑）再删相邻记录：否则同步会把它当新事件导回来
+        if let uuid = o.id?.uuidString { EventKitSync.shared.unmapEvent(uuid) }
+        context.delete(o)
+        LTData.save(context)
+        pendingMerge = nil
         Haptics.success()
         dismiss()
     }

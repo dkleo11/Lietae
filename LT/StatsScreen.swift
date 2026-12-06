@@ -222,6 +222,11 @@ struct StatsScreen: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("统计")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    AIEntryButton()
+                }
+            }
             .onAppear { reload() }
             .onChange(of: scope) { _, _ in reload() }
             // 跨天/回前台刷新：App 挂后台过夜再回来时 onAppear 不会再触发，

@@ -18,6 +18,10 @@ struct SettingsScreen: View {
     @AppStorage("themeMode") private var themeMode = "system"
     /// 当前应用图标选择（与 AppIconScreen 共用同一个 key，根页入口行跟着显示）
     @AppStorage("appIconChoice") private var appIconChoice = ""
+    /// 自动检查更新（默认开；关掉后启动时不检查）
+    @AppStorage("autoUpdateCheck") private var autoUpdateCheck = true
+    @State private var isManualChecking = false
+    @State private var manualCheckMessage: String?
 
     @State private var eventCount = 0
     @State private var planCount = 0
@@ -66,6 +70,19 @@ struct SettingsScreen: View {
                     Text("通知")
                 } footer: {
                     Text("日计划按时间段提醒；周 / 月计划在周期开头提醒；提醒事项按时间或早晚提醒")
+                }
+
+                Section {
+                    NavigationLink {
+                        AISettingsScreen()
+                    } label: {
+                        Text("AI 助手")
+                            .foregroundStyle(.primary)
+                    }
+                } header: {
+                    Text("AI 助手")
+                } footer: {
+                    Text("默认关闭。开启后可对话记录时间、安排待办与计划；写操作先列清单再确认。")
                 }
 
                 // SystemSyncSection 自带 Section/header/footer，外层不要再包一层
@@ -137,6 +154,21 @@ struct SettingsScreen: View {
                             .monospacedDigit()
                     }
 
+                    Toggle("自动检查更新", isOn: $autoUpdateCheck)
+
+                    Button {
+                        runManualCheck()
+                    } label: {
+                        HStack {
+                            Text("立即检查更新")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if isManualChecking {
+                                ProgressView()
+                            }
+                        }
+                    }
+
                     NavigationLink {
                         AboutScreen()
                     } label: {
@@ -145,6 +177,8 @@ struct SettingsScreen: View {
                     }
                 } header: {
                     Text("关于")
+                } footer: {
+                    Text("开启后每次打开 App 会自动检查新版本，发现更新时提示一次（同一版本只提示一次）；只提示，不会自动下载或安装。")
                 }
             }
             // iPad：收窄到可读宽度居中；iPhone 原样
@@ -153,6 +187,11 @@ struct SettingsScreen: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    AIEntryButton()
+                }
+            }
             .onAppear {
                 refreshCounts()
                 // 图标入口行跟随系统实际状态（切换后回调可能不回来，不能只信缓存）
@@ -166,6 +205,34 @@ struct SettingsScreen: View {
                 object: context
             )) { _ in
                 refreshCounts()
+            }
+            .alert("检查更新", isPresented: Binding(
+                get: { manualCheckMessage != nil },
+                set: { showing in if !showing { manualCheckMessage = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(manualCheckMessage ?? "")
+            }
+        }
+    }
+
+    /// 手动检查：有新版本时根视图弹更新窗，这里只反馈「已最新 / 已提示过 / 失败」
+    private func runManualCheck() {
+        guard !isManualChecking else { return }
+        isManualChecking = true
+        Task { @MainActor in
+            let result = await UpdateChecker.shared.checkNow()
+            isManualChecking = false
+            switch result {
+            case .upToDate(let current):
+                manualCheckMessage = "已是最新版本（\(current)）。"
+            case .alreadyNotified(let version):
+                manualCheckMessage = "新版本 \(version) 此前已提示过；在 AltStore 里刷新软件源即可更新。"
+            case .prompted:
+                break   // 更新弹窗由根视图弹出
+            case .failed:
+                manualCheckMessage = "暂时无法检查更新，请确认网络后重试。"
             }
         }
     }
@@ -182,33 +249,48 @@ struct SettingsScreen: View {
 
 /// 分类列表从设置根页收进来：根页只留一个入口，列表 / 新增分类都在这里
 struct CategoryManagementScreen: View {
+    @Environment(\.managedObjectContext) private var context
     @FetchRequest(sortDescriptors: [
         NSSortDescriptor(key: "order", ascending: true),
         NSSortDescriptor(key: "name", ascending: true),
     ])
     private var categories: FetchedResults<TimeCategory>
 
+    /// 分类对象变化的重算令牌：新增子分类只改父子关系、顶级列表的 id 完全不变，
+    /// 行视图不一定重算；这里订阅上下文变更，任何分类增删改都强制重算一遍行数据，
+    /// 保证新子分类保存后立刻出现在父分类下方（不需要退出重进）。
+    @State private var rowRevision = 0
+
     /// 顶级分类（按 order 排）；子分类通过 sortedChildren 跟随父级显示
     private var topLevelCategories: [TimeCategory] {
         categories.filter { !$0.isSubcategory }
     }
 
+    /// 列表行数据：顶级分类与它的子分类拍平成一组独立行（父行、子行各占一行）。
+    ///
+    /// 为什么不在一个自定义 View 里同时返回「父行 + 子分类 ForEach」：
+    /// `List` 只把 `ForEach` 的每个元素展开成一行，自定义 View 的 body 里写多个子视图
+    /// 会被当成同一个单元格（不拆行、也没有行分隔线），缩进 / 竖线 / 徽标样式都会走样。
+    /// 拍平后每行仍是标准列表行；新增子分类时 `@FetchRequest` 的插入通知会重算本页数据，
+    /// 新行立即出现在父分类下方，不需要退出重进。
+    private var categoryRows: [CategoryRowEntry] {
+        // 读取重算令牌，建立 body → rowRevision 的依赖
+        _ = rowRevision
+        var rows: [CategoryRowEntry] = []
+        for top in topLevelCategories {
+            rows.append(CategoryRowEntry(category: top, isSubcategory: false))
+            for child in top.sortedChildren {
+                rows.append(CategoryRowEntry(category: child, isSubcategory: true))
+            }
+        }
+        return rows
+    }
+
     var body: some View {
         List {
             Section {
-                ForEach(topLevelCategories) { top in
-                    NavigationLink {
-                        CategoryEditor(category: top)
-                    } label: {
-                        CategoryListRow(category: top)
-                    }
-                    ForEach(top.sortedChildren, id: \.objectID) { child in
-                        NavigationLink {
-                            CategoryEditor(category: child)
-                        } label: {
-                            CategoryListRow(category: child, isSubcategory: true)
-                        }
-                    }
+                ForEach(categoryRows) { row in
+                    CategoryGroupRow(category: row.category, isSubcategory: row.isSubcategory)
                 }
 
                 NavigationLink {
@@ -226,10 +308,49 @@ struct CategoryManagementScreen: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("分类管理")
         .navigationBarTitleDisplayMode(.inline)
+        .onReceive(NotificationCenter.default.publisher(
+            for: .NSManagedObjectContextObjectsDidChange, object: context)) { change in
+            // 只对分类的增删改重算：记录/计划/待办的保存不牵动这个列表
+            let keys = [NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey]
+            for key in keys {
+                if let set = change.userInfo?[key] as? NSSet,
+                   set.allObjects.contains(where: { $0 is TimeCategory }) {
+                    rowRevision &+= 1
+                    return
+                }
+            }
+        }
     }
 }
 
 // MARK: - 分类编辑
+
+/// 分类管理页的一行数据（父分类行或子分类行）
+private struct CategoryRowEntry: Identifiable {
+    let category: TimeCategory
+    let isSubcategory: Bool
+
+    /// 稳定 id：父行 / 子行前缀分开，避免同一对象在两种角色间串行
+    var id: String {
+        (isSubcategory ? "child-" : "top-") + (category.id?.uuidString ?? String(describing: category.objectID))
+    }
+}
+
+/// 分类管理页的一行（父分类或子分类）。
+/// 用 `@ObservedObject` 观察当前分类：改名、换颜色图标、归档等属性变化会直接刷新这一行，
+/// 不必等整个分类管理页重建（列表行本身是 let 传值时不会跟着对象变化重算）。
+private struct CategoryGroupRow: View {
+    @ObservedObject var category: TimeCategory
+    var isSubcategory: Bool
+
+    var body: some View {
+        NavigationLink {
+            CategoryEditor(category: category)
+        } label: {
+            CategoryListRow(category: category, isSubcategory: isSubcategory)
+        }
+    }
+}
 
 /// 分类列表行：单独持有对象并用 @ObservedObject 观察，
 /// 编辑保存后（仅属性变更、无增删）徽标与目标时长也能立即刷新
@@ -273,6 +394,18 @@ private struct CategoryListRow: View {
     }
 }
 
+/// 分类编辑页的可编辑字段快照（用于「进入页面时只回填用户没改过的字段」的比对）
+private struct CategoryEditSnapshot: Equatable {
+    var name = ""
+    var colorHex = "#0A84FF"
+    var icon = "circle"
+    var isArchived = false
+    var hasTarget = false
+    var targetHours = 0
+    var targetMinutes = 0
+    var parentID: UUID?
+}
+
 struct CategoryEditor: View {
     @Environment(\.managedObjectContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -291,6 +424,10 @@ struct CategoryEditor: View {
     @State private var saveFailed = false
     @State private var saveError = ""
     @State private var parentID: UUID?
+    /// 上一次从库里回填时的字段快照。onAppear 重新同步时逐字段比对：
+    /// 只有「当前值仍等于上次回填值」（用户没在这页改过）的字段才允许被库里的值覆盖，
+    /// 这样从「外观」二级页返回再次触发 onAppear 时，刚选的颜色/图标不会被退回旧值。
+    @State private var syncedSnapshot = CategoryEditSnapshot()
     @FocusState private var nameFocused: Bool
 
     /// 顶级分类（可选父级）；编辑已有子分类时禁用选择
@@ -315,18 +452,33 @@ struct CategoryEditor: View {
         self.category = category
         self.isNew = category == nil
         if let c = category {
+            let secs = Int(max(0, c.dailyTarget))
+            let h = secs / 3600
+            let m = (secs % 3600) / 60
+            let hours = min(16, h)
+            // 分钟对齐到 15 分钟档位，上限 16 小时
+            let minutes = h >= 16 ? 0 : min(45, Int((Double(m) / 15).rounded()) * 15)
+            let hasTarget = secs > 0
+            let pid = c.parent?.id
             _name = State(initialValue: c.name)
             _colorHex = State(initialValue: c.colorHex)
             _icon = State(initialValue: c.icon)
             _isArchived = State(initialValue: c.isArchived)
-            _parentID = State(initialValue: c.parent?.id)
-            let secs = Int(max(0, c.dailyTarget))
-            let h = secs / 3600
-            let m = (secs % 3600) / 60
-            _hasTarget = State(initialValue: secs > 0)
-            _targetHours = State(initialValue: min(16, h))
-            // 分钟对齐到 15 分钟档位，上限 16 小时
-            _targetMinutes = State(initialValue: h >= 16 ? 0 : min(45, Int((Double(m) / 15).rounded()) * 15))
+            _parentID = State(initialValue: pid)
+            _hasTarget = State(initialValue: hasTarget)
+            _targetHours = State(initialValue: hours)
+            _targetMinutes = State(initialValue: minutes)
+            // 初始快照与 init 回填值一致：页面刚进来时所有字段都可被 onAppear 的同步覆盖
+            _syncedSnapshot = State(initialValue: CategoryEditSnapshot(
+                name: c.name,
+                colorHex: c.colorHex,
+                icon: c.icon,
+                isArchived: c.isArchived,
+                hasTarget: hasTarget,
+                targetHours: hours,
+                targetMinutes: minutes,
+                parentID: pid
+            ))
         }
     }
 
@@ -465,8 +617,76 @@ struct CategoryEditor: View {
             Text(saveError)
         }
         .onAppear {
-            if isNew { nameFocused = true }
+            if isNew {
+                nameFocused = true
+            } else {
+                // 列表行靠 @ObservedObject 能显示新名字，但本页字段是 init 时的一次性快照，
+                // 再次进入编辑页时 @State 可能沿用旧值（改名后编辑页仍显示旧名）。
+                // 每次进入页面都从库里的对象重新对齐一次；只覆盖用户没改过的字段，
+                // 所以从「外观」二级页返回（也会触发 onAppear）不会把刚选的颜色/图标退回旧值。
+                syncFromCategory()
+            }
         }
+    }
+
+    /// 编辑页当前所有可编辑字段的快照
+    private var currentSnapshot: CategoryEditSnapshot {
+        CategoryEditSnapshot(
+            name: name,
+            colorHex: colorHex,
+            icon: icon,
+            isArchived: isArchived,
+            hasTarget: hasTarget,
+            targetHours: targetHours,
+            targetMinutes: targetMinutes,
+            parentID: parentID
+        )
+    }
+
+    /// 从库里的对象回填全部可编辑字段（编辑模式进入页面时调用）。
+    /// 逐字段比对上次回填快照：当前值仍等于快照值 = 用户没动过 → 用库里的值覆盖；
+    /// 已经被用户改过的字段保留用户输入（onAppear 可能是从外观二级页返回时再次触发）。
+    private func syncFromCategory() {
+        guard let c = category, c.managedObjectContext != nil else { return }
+        let cur = currentSnapshot
+        var next = syncedSnapshot
+
+        if cur.name == syncedSnapshot.name {
+            name = c.name
+            next.name = c.name
+        }
+        if cur.colorHex == syncedSnapshot.colorHex {
+            colorHex = c.colorHex
+            next.colorHex = c.colorHex
+        }
+        if cur.icon == syncedSnapshot.icon {
+            icon = c.icon
+            next.icon = c.icon
+        }
+        if cur.isArchived == syncedSnapshot.isArchived {
+            isArchived = c.isArchived
+            next.isArchived = c.isArchived
+        }
+        if cur.parentID == syncedSnapshot.parentID {
+            parentID = c.parent?.id
+            next.parentID = c.parent?.id
+        }
+        // 每日目标三个字段互相联动（开/关 + 时 + 分），任一项被改过就整体保留用户的输入
+        if cur.hasTarget == syncedSnapshot.hasTarget,
+           cur.targetHours == syncedSnapshot.targetHours,
+           cur.targetMinutes == syncedSnapshot.targetMinutes {
+            let secs = Int(max(0, c.dailyTarget))
+            let h = secs / 3600
+            let m = (secs % 3600) / 60
+            hasTarget = secs > 0
+            targetHours = min(16, h)
+            // 分钟对齐到 15 分钟档位，上限 16 小时（与 init 的口径一致）
+            targetMinutes = h >= 16 ? 0 : min(45, Int((Double(m) / 15).rounded()) * 15)
+            next.hasTarget = hasTarget
+            next.targetHours = targetHours
+            next.targetMinutes = targetMinutes
+        }
+        syncedSnapshot = next
     }
 
     private func save() {
@@ -488,6 +708,16 @@ struct CategoryEditor: View {
             let c = TimeCategory(context: context)
             newCategory = c
             target = c
+            // 新建分类时分配 order：同父兄弟取 max(order)+1，顶级则在顶级里取最大值。
+            // 不写 order 的话新建的分类（含子分类）全是 0，列表再按 order 排就成了
+            // 「同值非稳定排序」，编辑任意记录后其它子分类的顺序都会重新洗一遍。
+            let siblings: [TimeCategory]
+            if let pid = parentID, let parent = topLevelCategories.first(where: { $0.id == pid }) {
+                siblings = parent.sortedChildren.filter { $0.id != c.id }
+            } else {
+                siblings = topLevelCategories.filter { $0.id != c.id }
+            }
+            c.order = (siblings.map { $0.order }.max() ?? -1) + 1
         }
         target.name = text
         target.colorHex = colorHex
@@ -550,6 +780,22 @@ struct CategoryAppearanceScreen: View {
         "stethoscope", "pawprint.fill", "leaf.fill", "sun.max.fill",
         "moon.stars.fill", "cup.and.saucer.fill", "creditcard.fill", "figure.walk",
         "bubble.left.and.bubble.right.fill", "newspaper.fill", "graduationcap.fill", "flag.2.crossed",
+        // 家务与清洁（SF Symbols 没有扫把，paintbrush.pointed.fill 是斜向刷子，代表扫把）
+        // bubbles.and.sparkles = 泡沫 + 清洁（iOS 16 起可用，语义为清洗）
+        "paintbrush.pointed.fill", "eraser.fill", "scissors", "basket.fill",
+        "bubbles.and.sparkles",
+        // 学习与规划
+        "highlighter", "brain.head.profile", "checklist",
+        // 烹饪与饮食
+        "flame.fill", "carrot.fill", "birthday.cake.fill",
+        // 运动
+        "figure.yoga", "bicycle", "tennisball.fill",
+        // 户外与出行
+        "tent.fill", "bus.fill",
+        // 购物与医疗
+        "storefront", "pills.fill", "cross.case.fill",
+        // 宠物
+        "cat.fill", "dog.fill",
     ]
 
     var body: some View {
@@ -883,9 +1129,10 @@ struct AppIconOption: Identifiable {
     static let minimal = AppIconOption(id: "IconMinimal", name: "极简", previewImage: "AppIconMinimalPreview")
     static let color = AppIconOption(id: "IconColor", name: "玻璃2", previewImage: "AppIconColorPreview")
     static let lines = AppIconOption(id: "IconLines", name: "线条", previewImage: "AppIconLinesPreview")
+    static let darkGlass = AppIconOption(id: "IconDarkGlass", name: "深色玻璃", previewImage: "AppIconDarkGlassPreview")
 
     /// 备选图标清单；新增项见上方说明三步。
-    static let all: [AppIconOption] = [.default, .minimal, .color, .lines]
+    static let all: [AppIconOption] = [.default, .minimal, .color, .lines, .darkGlass]
 
     /// 系统图标名归一化：已下架的备选名（如旧版 IconGlass）按默认（空串）处理。
     /// iOS 对未声明的 preferredIconName 本就渲染主图标，UI 口径保持一致。

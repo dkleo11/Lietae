@@ -1094,6 +1094,9 @@ final class CloudSync: NSObject, ObservableObject {
                     local.date = r.date
                     local.text = r.text
                     local.isDone = r.isDone
+                    // sortOrder 只在远端真的带了这个字段时才覆盖：旧设备/旧基线的记录里是 nil，
+                    // 无条件写 0 会把本机手动调整过的顺序清掉（合并本身只是「远端较新」）
+                    if let so = r.sortOrder { local.sortOrder = Int32(clamping: so) }
                     // hour 与 startMinute 必须双写一致：分别照抄远端两个字段时，
                     // 旧客户端/异常数据会出现 hour=-1 但 startMinute>=0 的组合，页面上同一条计划会重复显示
                     if let sm = r.startMinute {
@@ -1121,6 +1124,7 @@ final class CloudSync: NSObject, ObservableObject {
                 p.date = r.date
                 p.text = r.text
                 p.isDone = r.isDone
+                p.sortOrder = Int32(clamping: r.sortOrder ?? 0)
                 // 与更新分支同一口径：minute 字段存在时 hour 由它派生，三个字段永远一致
                 if let sm = r.startMinute {
                     let s = max(0, min(1435, sm))
