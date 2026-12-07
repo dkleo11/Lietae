@@ -69,20 +69,32 @@ struct EventEditor: View {
             _note = State(initialValue: target.prefillNote)
         }
 
-        // 相邻记录只认已结束的（计时中的记录不能合并）：上一条 = 起点早于本记录起点中最晚的，
-        // 下一条 = 起点晚于本记录终点中最早的。一次 fetch 限定在本记录前后各 1 天窗口内。
+        // 相邻记录只认已结束的（计时中的记录不能合并）。
+        // 口径按「时间线上的上下一条」来定，而不是按「整段结束/开始」来定：
+        // - 上一条 = 起点不晚于本记录起点的那条里最晚的一条（起点相同也算，并行记录同样是相邻行）
+        // - 下一条 = 起点晚于本记录起点中最早的一条
+        // 旧写法要求下一条 `start > 本记录终点`，于是「下一条落在本记录时段内部」
+        // （例如忘了结束、后一段记在窗口内又记了一条）会被判成没有下一条，按钮变灰：
+        // 用户明明看到时间轴上紧跟着一条记录，却点不动合并。
         if let e = target.event, e.end != nil, let s = e.start, let en = e.end,
            let ctx = e.managedObjectContext {
             let request = NSFetchRequest<TimeEvent>(entityName: "TimeEvent")
-            request.sortDescriptors = [NSSortDescriptor(key: "start", ascending: true)]
             request.predicate = NSPredicate(
-                format: "end != nil AND start >= %@ AND start <= %@",
+                format: "end != nil AND start != nil AND start >= %@ AND start <= %@",
                 LTData.addDays(s, -1) as NSDate,
-                LTData.addDays(en, 1) as NSDate
+                LTData.addDays(max(en, s), 1) as NSDate
             )
-            let others = ((try? ctx.fetch(request)) ?? []).filter { $0 !== e }
-            self.previousEvent = others.last { ($0.start ?? .distantPast) < s }
-            self.nextEvent = others.first { ($0.start ?? .distantFuture) > en }
+            let others = ((try? ctx.fetch(request)) ?? [])
+                .filter { $0 !== e && $0.start != nil && $0.end != nil }
+                .sorted { a, b in
+                    let as_ = a.start ?? .distantPast
+                    let bs = b.start ?? .distantPast
+                    if as_ != bs { return as_ < bs }
+                    // 起点相同也要稳定排序（否则同一份数据两次打开可能换人）
+                    return (a.id?.uuidString ?? "") < (b.id?.uuidString ?? "")
+                }
+            self.previousEvent = others.last { ($0.start ?? .distantPast) <= s }
+            self.nextEvent = others.first { ($0.start ?? .distantFuture) > s }
         } else {
             self.previousEvent = nil
             self.nextEvent = nil

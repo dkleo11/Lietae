@@ -224,7 +224,8 @@ struct PlanYearView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 12)
+
+            quarterPlanArea(q)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
@@ -235,6 +236,44 @@ struct PlanYearView: View {
 
     private func monthRangeText(_ q: Int) -> String {
         "\(q * 3 - 2) – \(q * 3) 月"
+    }
+
+    /// 季度计划批注的锚点 = 季度首月 1 日（与季度页、月计划页同一套「月初」口径）
+    private func quarterAnchor(_ q: Int) -> Date {
+        LTData.monthStart(of: LTData.addMonths(year, (q - 1) * 3))
+    }
+
+    /// 季度块里、三个月标签下面直接可编辑的季度计划
+    private func quarterPlanArea(_ q: Int) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Divider()
+                .opacity(0.35)
+
+            HStack(spacing: 5) {
+                Image(systemName: "flag.checkered")
+                Text("季度计划")
+                Spacer(minLength: 0)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+
+            PeriodNoteEditor(
+                anchor: quarterAnchor(q),
+                scope: "quarter-plan",
+                placeholder: "这一季度想完成什么…",
+                minHeight: 56,
+                font: .subheadline
+            )
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(uiColor: .tertiarySystemFill).opacity(0.7))
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
+        .padding(.top, 2)
     }
 
     private var yearSummary: some View {

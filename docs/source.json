@@ -1,194 +1,217 @@
 {
-  "name": "Lietae",
-  "identifier": "com.leo.lietae.source",
-  "subtitle": "时间记录与计划",
-  "description": "Lietae 官方软件源。Lietae 是一款时间记录与计划管理应用，以年、月、周、日四级计划体系为核心，结合轻量的时间记录与统计功能。",
-  "website": "https://github.com/dkleo11/Lietae",
-  "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
-  "tintColor": "#3B82F6",
-  "featuredApps": [
-    "com.leo.shiji"
-  ],
-  "apps": [
-    {
-      "name": "Lietae",
-      "bundleIdentifier": "com.leo.shiji",
-      "developerName": "dkleo11",
-      "subtitle": "四级计划与时间记录",
-      "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。日页时间轴右侧以分类色细竖线对照当日实况，记录本身在「时间线」页编辑。\n\n• 计划体系：年计划（Q1–Q4 总览）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、分钟级时间轴、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• AI 助手（可选，默认关闭）：用对话记录时间、创建待办、安排与优化计划；所有写操作先列出修改清单，确认后才写入；支持 OpenAI 兼容接口与语音输入，会话保存在本机。\n\n• 隐私：不包含任何遥测；除你主动开启的 AI 助手（连接你自己配置的模型服务）与更新检查外，不发起任何网络请求。所有数据默认仅存储在设备本地；系统日历同步、iCloud 同步与 AI 助手均为可选功能，默认关闭。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
-      "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
-      "tintColor": "#3B82F6",
-      "category": "lifestyle",
-      "appPermissions": {
-        "entitlements": [],
-        "privacy": {
-          "NSCalendarsFullAccessUsageDescription": "同步读取系统日历事件并导出时间记录到日历",
-          "NSRemindersFullAccessUsageDescription": "同步读取系统提醒事项并导出待办到提醒事项"
-        }
-      },
-      "screenshots": {
-        "iphone": [
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-timeline.png",
-            "width": 1206,
-            "height": 2622
-          },
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.5/iphone-day.png",
-            "width": 1206,
-            "height": 2622
-          },
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-plan.png",
-            "width": 1206,
-            "height": 2622
-          },
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-stats.png",
-            "width": 1206,
-            "height": 2622
-          },
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-todo.png",
-            "width": 1206,
-            "height": 2622
-          }
-        ],
-        "ipad": [
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-timeline.png",
-            "width": 2064,
-            "height": 2752
-          },
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-plan.png",
-            "width": 2064,
-            "height": 2752
-          },
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-stats.png",
-            "width": 2064,
-            "height": 2752
-          },
-          {
-            "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-todo.png",
-            "width": 2064,
-            "height": 2752
-          }
-        ]
-      },
-      "versions": [
-        {
-          "version": "2.0.0",
-          "buildVersion": "7",
-          "date": "2026-12-06T05:17:09Z",
-          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v2.0.0/Lietae-2.0.0.ipa",
-          "size": 4680799,
-          "localizedDescription": "新增内置 AI 助手（默认关闭）：用对话记录时间、创建待办、安排与优化计划，所有写操作先列出修改清单、确认后才写入，支持 OpenAI 兼容接口与语音输入；新增季度计划页；未排时段的计划支持拖拽排序；记录编辑支持合并相邻记录、覆盖前确认、秒数保留；待办只点圆圈切换完成；时间线支持从上一项结束时刻接着开始；新增自动检查更新，发现新版本提示一次。",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.5",
-          "buildVersion": "6",
-          "date": "2026-12-05",
-          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.5/Lietae-1.5.ipa",
-          "size": 3467924,
-          "localizedDescription": "日页时间轴布局微调：计划区由剩余宽度的 68% 提升到 82%，左右分界线右移，计划块长标题显示更完整；实况记录的竖线由 3pt 加粗到 5.5pt，并行记录并排时更清晰。",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.4",
-          "buildVersion": "5",
-          "date": "2026-12-05",
-          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.4/Lietae-1.4.ipa",
-          "size": 3467924,
-          "localizedDescription": "日页时间轴右侧的实况记录由半透明色块改为按分类着色的细竖线，与「时间线」页的时间条同一套视觉语言；并行记录的细线并排显示。日页时间轴上的记录改为只读展示，点按不再弹出编辑面板，记录的新增与修改统一在「时间线」页完成。计划区加宽，计划块文字显示更完整。",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.3",
-          "buildVersion": "4",
-          "date": "2026-12-05",
-          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.3/Lietae-1.3.ipa",
-          "size": 3473556,
-          "localizedDescription": "日页时间轴升级为分钟级：计划块按分钟落位、重叠自动并排，右列同屏显示当日实况记录与当前时刻线；计划块可拖动改开始时间、拖底边改时长。新增排计划面板，支持分钟级时刻选择与移除安排；当天指定时刻的提醒事项在时间轴上以黄色块显示。日计划提醒改为按开始时刻精确触发。",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.2",
-          "buildVersion": "3",
-          "date": "2026-12-04",
-          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.2/Lietae-1.2.ipa",
-          "size": 3423449,
-          "localizedDescription": "修复时间线记录较多时首页白屏和卡顿：改为从数据库按日读取当天记录，避免反复扫描全部历史。更新应用主图标为彩色玻璃图标。",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.1",
-          "buildVersion": "2",
-          "date": "2026-12-04",
-          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.1/Lietae-1.1.ipa",
-          "size": 3489434,
-          "localizedDescription": "新增应用图标切换：设置 › 个性化 › 应用图标，提供玻璃（默认）、极简、玻璃2、线条四种样式，切换即时生效。新增待办编辑：支持修改标题、日期、时间与循环规则，一次性与循环待办可互相转换，循环待办可设置结束日期。时间线待办支持跨日显示：未来日期按循环周期推算应做事项，历史日期显示当日完成的轮次。",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0",
-          "buildVersion": "1",
-          "date": "2026-12-03",
-          "localizedDescription": "首个公开发布版本。",
-          "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.0/Lietae-1.0.ipa",
-          "size": 1790701,
-          "minOSVersion": "17.0"
-        }
-      ]
+ "name": "Lietae",
+ "identifier": "com.leo.lietae.source",
+ "subtitle": "时间记录与计划",
+ "description": "Lietae 官方软件源。Lietae 是一款时间记录与计划管理应用，以年、月、周、日四级计划体系为核心，结合轻量的时间记录与统计功能。",
+ "website": "https://github.com/dkleo11/Lietae",
+ "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
+ "tintColor": "#3B82F6",
+ "featuredApps": [
+  "com.leo.shiji"
+ ],
+ "apps": [
+  {
+   "name": "Lietae",
+   "bundleIdentifier": "com.leo.shiji",
+   "developerName": "dkleo11",
+   "subtitle": "四级计划与时间记录",
+   "localizedDescription": "Lietae 以「年 → 月 → 周 → 日」四级计划体系为核心，帮助用户将长期目标逐层落实到每一天，并通过时间记录回看实际执行情况。\n\n主要功能：\n\n• 时间记录：一键开始与结束计时，支持多项并行与未记录时段补录；24 小时时间块条与流水列表实时呈现当日时间分配。日页时间轴右侧以分类色细竖线对照当日实况，记录本身在「时间线」页编辑。\n\n• 计划体系：年计划（Q1–Q4 总览，每个季度可写独立的季度计划）、月计划（月历与月度批注）、周计划（要点概览与周总结）、日页（计划要点、分钟级时间轴、晨间日志与夜晚总结）。\n\n• 待办：支持截止日期与循环提醒（小时 / 天 / 周月 / 年），可设置循环结束日期。\n\n• 统计：今日 / 本周 / 本月报告，分类占比、每日趋势、作息分布与目标达成。\n\n• 通知：日计划整点提醒、周月计划定时提醒、待办到点与早晚汇总提醒。\n\n• 数据管理：本地 JSON 备份恢复、Excel 历史数据导入、iCloud 文件中转多设备同步（可选）。\n\n• AI 助手（可选，默认关闭）：用对话记录时间、创建待办、安排与优化计划；所有写操作先列出修改清单，确认后才写入；支持 OpenAI 兼容接口与语音输入，会话保存在本机。\n\n• 隐私：不包含任何遥测；除你主动开启的 AI 助手（连接你自己配置的模型服务）与更新检查外，不发起任何网络请求。所有数据默认仅存储在设备本地；系统日历同步、iCloud 同步与 AI 助手均为可选功能，默认关闭。\n\n系统要求：iOS 17.0 或更高版本，支持 iPhone 与 iPad。本应用通过 AltStore 以本地开发签名方式安装，需按 AltStore 机制定期刷新。",
+   "iconURL": "https://dkleo11.github.io/Lietae/icon-1.2.png",
+   "tintColor": "#3B82F6",
+   "category": "lifestyle",
+   "appPermissions": {
+    "entitlements": [],
+    "privacy": {
+     "NSCalendarsFullAccessUsageDescription": "同步读取系统日历事件并导出时间记录到日历",
+     "NSRemindersFullAccessUsageDescription": "同步读取系统提醒事项并导出待办到提醒事项"
     }
-  ],
-  "news": [
+   },
+   "screenshots": {
+    "iphone": [
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-timeline.png",
+      "width": 1206,
+      "height": 2622
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.5/iphone-day.png",
+      "width": 1206,
+      "height": 2622
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-2.1/iphone-year.png",
+      "width": 1206,
+      "height": 2622
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-plan.png",
+      "width": 1206,
+      "height": 2622
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-stats.png",
+      "width": 1206,
+      "height": 2622
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/iphone-todo.png",
+      "width": 1206,
+      "height": 2622
+     }
+    ],
+    "ipad": [
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-timeline.png",
+      "width": 2064,
+      "height": 2752
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-plan.png",
+      "width": 2064,
+      "height": 2752
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-stats.png",
+      "width": 2064,
+      "height": 2752
+     },
+     {
+      "imageURL": "https://dkleo11.github.io/Lietae/screenshots-1.3/ipad-todo.png",
+      "width": 2064,
+      "height": 2752
+     }
+    ]
+   },
+   "versions": [
     {
-      "title": "Lietae 2.0.0：内置 AI 助手与自动检查更新",
-      "identifier": "lietae-2.0.0-release",
-      "caption": "AI 助手用对话记录时间、建待办、排计划，写操作先列清单确认；新增季度计划、计划拖拽排序、记录合并，以及打开 App 自动检查更新。",
-      "date": "2026-12-06",
-      "notify": true,
-      "appID": "com.leo.shiji",
-      "url": "https://github.com/dkleo11/Lietae/releases/tag/v2.0.0"
+     "version": "2.1.0",
+     "buildVersion": "8",
+     "date": "2026-12-07T04:00:00Z",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v2.1.0/Lietae-2.1.0.ipa",
+     "size": 4690912,
+     "localizedDescription": "季度计划升级为独立的一层计划：年视图每个季度块在三个月卡下面直接可写季度计划正文，与月度计划互不覆盖，季度页顶部显示同一份内容。修复记录编辑中「并入上一条 / 并入下一条」在相邻记录落在本记录时段内部时按钮变灰的问题；相邻记录缺少开始时间时不再被误判。",
+     "minOSVersion": "17.0"
     },
     {
-      "title": "Lietae 1.5：时间轴分栏线右移、记录线加粗",
-      "identifier": "lietae-1.5-release",
-      "caption": "计划区加宽到剩余宽度的 82%，分界线右移；实况记录的竖线由 3pt 加粗到 5.5pt。",
-      "date": "2026-12-05",
-      "notify": false,
-      "appID": "com.leo.shiji",
-      "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.5"
+     "version": "2.0.0",
+     "buildVersion": "7",
+     "date": "2026-12-06T05:17:09Z",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v2.0.0/Lietae-2.0.0.ipa",
+     "size": 4680799,
+     "localizedDescription": "新增内置 AI 助手（默认关闭）：用对话记录时间、创建待办、安排与优化计划，所有写操作先列出修改清单、确认后才写入，支持 OpenAI 兼容接口与语音输入；新增季度计划页；未排时段的计划支持拖拽排序；记录编辑支持合并相邻记录、覆盖前确认、秒数保留；待办只点圆圈切换完成；时间线支持从上一项结束时刻接着开始；新增自动检查更新，发现新版本提示一次。",
+     "minOSVersion": "17.0"
     },
     {
-      "title": "Lietae 1.4：时间轴记录改为分类色细线",
-      "identifier": "lietae-1.4-release",
-      "caption": "日页时间轴右侧的实况记录换成按分类着色的细竖线，并行记录并排显示；记录编辑统一收到「时间线」页。",
-      "date": "2026-12-05",
-      "notify": true,
-      "appID": "com.leo.shiji",
-      "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.4"
+     "version": "1.5",
+     "buildVersion": "6",
+     "date": "2026-12-05",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.5/Lietae-1.5.ipa",
+     "size": 3467924,
+     "localizedDescription": "日页时间轴布局微调：计划区由剩余宽度的 68% 提升到 82%，左右分界线右移，计划块长标题显示更完整；实况记录的竖线由 3pt 加粗到 5.5pt，并行记录并排时更清晰。",
+     "minOSVersion": "17.0"
     },
     {
-      "title": "Lietae 1.3：分钟级时间轴",
-      "identifier": "lietae-1.3-release",
-      "caption": "日页时间轴从按小时升级到按分钟：计划块可拖动、可拉伸，重叠计划自动并排，右列同屏显示当天实况记录。",
-      "date": "2026-12-05",
-      "notify": true,
-      "appID": "com.leo.shiji",
-      "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.3"
+     "version": "1.4",
+     "buildVersion": "5",
+     "date": "2026-12-05",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.4/Lietae-1.4.ipa",
+     "size": 3467924,
+     "localizedDescription": "日页时间轴右侧的实况记录由半透明色块改为按分类着色的细竖线，与「时间线」页的时间条同一套视觉语言；并行记录的细线并排显示。日页时间轴上的记录改为只读展示，点按不再弹出编辑面板，记录的新增与修改统一在「时间线」页完成。计划区加宽，计划块文字显示更完整。",
+     "minOSVersion": "17.0"
     },
     {
-      "title": "Lietae 1.0 发布",
-      "identifier": "lietae-1.0-release",
-      "caption": "Lietae 首个公开发布版本现已上线。",
-      "date": "2026-12-03",
-      "notify": false,
-      "appID": "com.leo.shiji",
-      "url": "https://github.com/dkleo11/Lietae"
+     "version": "1.3",
+     "buildVersion": "4",
+     "date": "2026-12-05",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.3/Lietae-1.3.ipa",
+     "size": 3473556,
+     "localizedDescription": "日页时间轴升级为分钟级：计划块按分钟落位、重叠自动并排，右列同屏显示当日实况记录与当前时刻线；计划块可拖动改开始时间、拖底边改时长。新增排计划面板，支持分钟级时刻选择与移除安排；当天指定时刻的提醒事项在时间轴上以黄色块显示。日计划提醒改为按开始时刻精确触发。",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.2",
+     "buildVersion": "3",
+     "date": "2026-12-04",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.2/Lietae-1.2.ipa",
+     "size": 3423449,
+     "localizedDescription": "修复时间线记录较多时首页白屏和卡顿：改为从数据库按日读取当天记录，避免反复扫描全部历史。更新应用主图标为彩色玻璃图标。",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.1",
+     "buildVersion": "2",
+     "date": "2026-12-04",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.1/Lietae-1.1.ipa",
+     "size": 3489434,
+     "localizedDescription": "新增应用图标切换：设置 › 个性化 › 应用图标，提供玻璃（默认）、极简、玻璃2、线条四种样式，切换即时生效。新增待办编辑：支持修改标题、日期、时间与循环规则，一次性与循环待办可互相转换，循环待办可设置结束日期。时间线待办支持跨日显示：未来日期按循环周期推算应做事项，历史日期显示当日完成的轮次。",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.0",
+     "buildVersion": "1",
+     "date": "2026-12-03",
+     "localizedDescription": "首个公开发布版本。",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v1.0/Lietae-1.0.ipa",
+     "size": 1790701,
+     "minOSVersion": "17.0"
     }
-  ]
+   ]
+  }
+ ],
+ "news": [
+  {
+   "title": "Lietae 2.1.0：季度计划可直接在年视图写",
+   "identifier": "lietae-2.1.0-release",
+   "caption": "年视图每个季度块在三个月卡下面直接写季度计划，与月计划互不覆盖；同时修复记录合并「并入上一条 / 下一条」在相邻记录落在本记录时段内部时按钮变灰的问题。",
+   "date": "2026-12-07",
+   "notify": true,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae/releases/tag/v2.1.0"
+  },
+  {
+   "title": "Lietae 2.0.0：内置 AI 助手与自动检查更新",
+   "identifier": "lietae-2.0.0-release",
+   "caption": "AI 助手用对话记录时间、建待办、排计划，写操作先列清单确认；新增季度计划、计划拖拽排序、记录合并，以及打开 App 自动检查更新。",
+   "date": "2026-12-06",
+   "notify": true,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae/releases/tag/v2.0.0"
+  },
+  {
+   "title": "Lietae 1.5：时间轴分栏线右移、记录线加粗",
+   "identifier": "lietae-1.5-release",
+   "caption": "计划区加宽到剩余宽度的 82%，分界线右移；实况记录的竖线由 3pt 加粗到 5.5pt。",
+   "date": "2026-12-05",
+   "notify": false,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.5"
+  },
+  {
+   "title": "Lietae 1.4：时间轴记录改为分类色细线",
+   "identifier": "lietae-1.4-release",
+   "caption": "日页时间轴右侧的实况记录换成按分类着色的细竖线，并行记录并排显示；记录编辑统一收到「时间线」页。",
+   "date": "2026-12-05",
+   "notify": true,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.4"
+  },
+  {
+   "title": "Lietae 1.3：分钟级时间轴",
+   "identifier": "lietae-1.3-release",
+   "caption": "日页时间轴从按小时升级到按分钟：计划块可拖动、可拉伸，重叠计划自动并排，右列同屏显示当天实况记录。",
+   "date": "2026-12-05",
+   "notify": true,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae/releases/tag/v1.3"
+  },
+  {
+   "title": "Lietae 1.0 发布",
+   "identifier": "lietae-1.0-release",
+   "caption": "Lietae 首个公开发布版本现已上线。",
+   "date": "2026-12-03",
+   "notify": false,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae"
+  }
+ ]
 }

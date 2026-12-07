@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// 季度计划：把一季度的三个月各自摆一张「月计划」卡。
+/// 季度计划：本季度的季度计划正文 + 一季度的三个月各自摆一张「月计划」卡。
 ///
-/// 关键口径：这里沿用与「月计划」页**完全相同**的 anchor（该月月初）+ scope（`month-plan`），
-/// 所以两处编辑的是同一份 PeriodNote，任一处改完另一处立即看到，天然双向同步。
-/// 不新建季度专用 scope；季度计划也不发任何通知（通知系统根本不读本页）。
+/// 关键口径：
+/// - 季度计划是**独立的** `quarter-plan` 批注，锚点 = 季度首月月初，与年视图季度块里
+///   下方那个编辑框是同一份 PeriodNote（任一处改完另一处立即看到）。
+/// - 三个月仍然沿用与「月计划」页**完全相同**的 anchor（该月月初）+ scope（`month-plan`），
+///   与月计划页天然双向同步。
+/// - 季度计划不发任何通知（通知系统只读 week-plan / month-plan）。
 struct PlanQuarterView: View {
     let quarter: Int
     let year: Date
@@ -36,6 +39,15 @@ struct PlanQuarterView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
+
+                SectionCard(title: "季度计划", systemImage: "flag.checkered") {
+                    PeriodNoteEditor(
+                        anchor: startMonth,
+                        scope: "quarter-plan",
+                        placeholder: "这一季度想完成什么…",
+                        minHeight: 110
+                    )
+                }
 
                 ForEach(months, id: \.self) { m in
                     SectionCard(title: monthTitle(m), systemImage: "list.bullet.clipboard") {
