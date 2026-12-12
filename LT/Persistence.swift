@@ -190,6 +190,15 @@ extension PlanItem {
         hour = -1
     }
 
+    /// 当天末尾的排序值：当天已有条目的最大 sortOrder +1（当天没有条目时为 0）。
+    /// 新建条目（日页输入框、计划块编辑器）都按这个口径排到当天末尾。
+    /// sortOrder 是 Int32：云同步 / 导入用 Int32(clamping:) 夹过值，极端数据可能已是 Int32.max，
+    /// 这里做饱和加法（超过 Int32.max - 1 就钳在 Int32.max），避免 +1 溢出 trap。
+    static func sortOrderAtEnd(of items: [PlanItem]) -> Int32 {
+        let maxOrder = items.map { $0.sortOrder }.max() ?? -1
+        return maxOrder >= Int32.max - 1 ? Int32.max : maxOrder + 1
+    }
+
     /// 改日期时用的排序值：目标日期已有同序号的未排时段条目时排到当天末尾，
     /// 没有撞号就保持原 sortOrder 不变（只换日期不该打乱原有顺序）。
     /// 已排时段按时刻排序、sortOrder 不参与，原样返回。
@@ -198,7 +207,7 @@ extension PlanItem {
         let siblings = LTData.fetchPlanItems(on: day, in: context)
             .filter { !$0.isScheduled && $0.objectID != objectID }
         guard siblings.contains(where: { $0.sortOrder == sortOrder }) else { return sortOrder }
-        return (siblings.map { $0.sortOrder }.max() ?? -1) + 1
+        return Self.sortOrderAtEnd(of: siblings)
     }
 
     convenience init(context: NSManagedObjectContext) {
