@@ -599,7 +599,9 @@ struct TimelineScreen: View {
                             Label("倒序（24点 → 0点）", systemImage: !ascending ? "checkmark" : "arrow.up.arrow.down")
                         }
                     } label: {
-                        Image(systemName: ascending ? "arrow.up.arrow.down" : "arrow.down.arrow.up")
+                        // SF Symbols 从未提供 `arrow.down.arrow.up`；正/倒序统一用合法的排序图标，
+                        // 状态由 Menu 内的勾选表达，避免逐帧「no such symbol」fault。
+                        Image(systemName: "arrow.up.arrow.down")
                             .font(.caption.weight(.semibold))
                             .frame(width: 30, height: 30)
                             .background(Circle().fill(Color.accentColor.opacity(0.14)))
