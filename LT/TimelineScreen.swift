@@ -45,8 +45,12 @@ struct TimelineScreen: View {
     /// 刚结束上一条记录的时刻：紧接着选下一项时，新记录从这一刻开始，
     /// 消除「点结束」到「选下一项」之间几秒钟的未记录空档
     @State private var pendingChainStart: Date?
-    /// 时间线排序：true=正序（0点→24点），false=倒序（24点→0点）
-    @State private var ascending = true
+    /// 时间线排序：true=正序（0点→24点），false=倒序（24点→0点）。
+    /// 用 @AppStorage 持久化（键 lt.timelineAscending，默认 true = 正序）：
+    /// 原来只放在 @State 里，切到倒序后杀掉 App 再进就变回正序。
+    /// 所有读它的地方（dayEvents 的排序、flowEntries 的未记录空档方向）都读同一个属性，
+    /// 切换菜单（正序/倒序）的文案与勾选标记不用改。
+    @AppStorage("lt.timelineAscending") private var ascending = true
     /// 结束计时后强制重算 body：@FetchRequest 不会因属性原地修改（end: nil → Date）刷新视图
     @State private var runningTick = 0
     /// 时间敏感内容（当日待办的到期态、当前时间指示）每 30 秒重算一次；
@@ -102,8 +106,19 @@ struct TimelineScreen: View {
 
     /// 有效截止（是否带时刻, 时刻）：一次性看 dueDate；循环看当天那一轮，没有则看本轮 nextDueDate
     private func effectiveDue(_ t: TodoItem, day: Date) -> (Bool, Date) {
-        let due = t.repeatRule == nil ? t.effectiveDue : (t.repeatOccurrence(on: day) ?? t.effectiveDue)
-        if let due {
+        if t.repeatRule != nil {
+            // 本轮被撤销过：今天卡里该画的是「下一轮」的时刻，
+            // 不能退回 repeatOccurrence 算出的、刚被撤销的那一轮（会显示成过去时间）
+            if t.skippedThisRound, isToday(day), let next = t.nextDueDate {
+                return (next != LTData.startOfDay(next), next)
+            }
+            let due = t.repeatOccurrence(on: day) ?? t.effectiveDue
+            if let due {
+                return (due != LTData.startOfDay(due), due)
+            }
+            return (false, t.createdAt ?? .distantPast)
+        }
+        if let due = t.effectiveDue {
             return (due != LTData.startOfDay(due), due)
         }
         return (false, t.createdAt ?? .distantPast)

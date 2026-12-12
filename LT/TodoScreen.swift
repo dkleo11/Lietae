@@ -32,20 +32,36 @@ struct TodoScreen: View {
     }
 
     /// 已完成区：一次性待办看 isDone，循环待办看「本轮是否勾过」——
-    /// 循环待办的 isDone 恒为 false，只看 isDone 的话勾完就从列表里彻底消失，像数据丢了
+    /// 循环待办的 isDone 还兼作「本轮已撤销」标记（见 skippedThisRound），
+    /// 直接 `isDone ||` 会把刚撤销掉的那一轮又列回已完成，所以必须按 repeatRule 分支。
     private var done: [TodoItem] {
-        todos.filter { $0.isDone || $0.doneThisRound }
+        todos.filter { $0.repeatRule != nil ? $0.doneThisRound : $0.isDone }
     }
 
-    /// 将来的固定时间事项：一次性、未完成、截止日在今天之后（按整日比较），按截止时刻升序
+    /// 将来区：一次性待办 = 未完成且截止日在今天之后（按整日比较）；
+    /// 循环待办 = 「下一轮」还没到的那条（含刚撤销本轮后推到下一轮的），
+    /// 这样未来日期的待办（以及循环的下一次）在待办页始终看得见，而不是等它到期才突然出现。
+    /// 与 active 互斥：active 只收 nextDue <= 现在 的循环待办与今天/逾期的一次性待办。
     private var upcoming: [TodoItem] {
         let today = LTData.startOfDay(now)
         return todos
             .filter { t in
-                guard t.repeatRule == nil, !t.isDone, let due = t.dueDate else { return false }
-                return LTData.startOfDay(due) > today
+                guard !t.isDone || t.repeatRule != nil else { return false }
+                if t.repeatRule == nil {
+                    guard let due = t.dueDate else { return false }
+                    return LTData.startOfDay(due) > today
+                }
+                // 循环待办：已结束 / 本轮已勾的不进（撤销态 doneThisRound 为 false，照常进「将来」）
+                guard !t.isRepeatEnded, !t.doneThisRound else { return false }
+                guard let next = t.nextDueDate else { return false }
+                return next > now
             }
-            .sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
+            .sorted { a, b in
+                let ea = a.effectiveDue ?? .distantFuture
+                let eb = b.effectiveDue ?? .distantFuture
+                if ea != eb { return ea < eb }
+                return (a.createdAt ?? .distantPast) < (b.createdAt ?? .distantPast)
+            }
     }
 
     var body: some View {
@@ -245,8 +261,11 @@ struct TodoRow: View {
     }
 
     /// 行显示用的完成态：日卡传入 doneOverride（未来/历史日按当天算）则用它；
-    /// 否则一次性看 isDone，循环看本轮是否勾过
-    private var doneNow: Bool { doneOverride ?? (todo.isDone || todo.doneThisRound) }
+    /// 否则一次性看 isDone，循环看本轮是否勾过——循环待办的 isDone 是「本轮已撤销」
+    /// 标记而不是完成态（见 skippedThisRound），直接读会把撤销的那一轮画成勾上。
+    private var doneNow: Bool {
+        doneOverride ?? (todo.repeatRule != nil ? todo.doneThisRound : todo.isDone)
+    }
 
     /// 完成圆圈（含勾选动画叠加层）：只画视觉，命中区由调用方决定
     private func completionCircle(done: Bool) -> some View {

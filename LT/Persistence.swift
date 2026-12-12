@@ -234,9 +234,27 @@ extension TodoItem {
         }
     }
 
-    /// 周期待办当前周期是否已勾过（已勾则本轮不再出现在待办里）
+    /// 本轮是否已被「撤销完成」：循环待办撤销本轮时保留 lastDoneDate 作周期序列锚点
+    /// （旧写法置 nil 会让 nextDueDate 退回几个月前的首轮 dueDate，序列倒退、还马上变成逾期），
+    /// 改用已有的 isDone = true 记下「这一轮跳过」这一个状态位：
+    ///   - 不进今天列表（isDueForList = false）、不算完成进度（doneThisRound = false）；
+    ///   - 下一轮仍按「锚点 + 周期」算（nextDueDate），落在待办页「将来」区与时间线未来日卡；
+    ///   - 标记只在「下一轮还没到」期间有效：下一轮时刻一到自动失效，重新回到今天的待办，
+    ///     否则撤销一次就永久跳过，之后再也不提醒。
+    /// 只借用 isDone 这一个已有布尔位，不新增 Core Data 字段（避免迁移与云同步风险）。
+    /// 循环待办的 isDone 因此不再恒 false，但读 isDone 的路径都按 repeatRule 分支
+    ///（EventKit 回写 / 通知调度 / 计划页循环分支均只认 doneThisRound），一次性待办语义不变。
+    var skippedThisRound: Bool {
+        guard repeatRule != nil, isDone, lastDoneDate != nil else { return false }
+        guard let next = nextDueDate else { return false }
+        return next > Date()
+    }
+
+    /// 周期待办当前周期是否已勾过（已勾则本轮不再出现在待办里）。
+    /// 撤销本轮时 lastDoneDate 保留作锚点、另由 skippedThisRound 记「本轮已撤销」，
+    /// 所以这里必须先排除撤销态，否则撤销后到下一轮之间的整段又会被算成「已完成」。
     var doneThisRound: Bool {
-        guard repeatRule != nil, let last = lastDoneDate else { return false }
+        guard repeatRule != nil, let last = lastDoneDate, !skippedThisRound else { return false }
         let cal = Calendar.current
         let parts = repeatRule!.split(separator: ":", maxSplits: 1)
         let kind = parts.first.map(String.init) ?? ""
@@ -303,6 +321,9 @@ extension TodoItem {
         if repeatRule == nil { return !isDone }
         if isRepeatEnded { return false }
         if doneThisRound { return false }
+        // 本轮被撤销过：下一轮还没到之前不要作为「逾期」冒回今天列表
+        //（撤销后的那一条应落在「将来」区，见 skippedThisRound）
+        if skippedThisRound { return false }
         guard let due = nextDueDate else { return true }
         return due <= Date()
     }
@@ -374,8 +395,14 @@ extension TodoItem {
         return LTData.isSameDay(last, day)
     }
 
-    /// 勾选切换：一次性待办翻转 isDone 并记变更时刻；循环待办记本轮完成日（再点撤销）。
-    /// 一次性待办的 lastDoneDate 从此充当「最后状态变更时刻」：EventKit 双向同步靠它和
+    /// 勾选切换：一次性待办翻转 isDone 并记变更时刻；循环待办在「本轮完成 ↔ 本轮撤销」之间来回。
+    /// 循环待办两种状态都用已有字段表达，撤销时锚点（lastDoneDate）不动：
+    ///   - 本轮完成：lastDoneDate = 勾选时刻、isDone = false（下一轮 = 勾选时刻 + 周期）；
+    ///   - 本轮撤销：保留 lastDoneDate，isDone = true 作「本轮跳过」标记 →
+    ///     doneThisRound 立刻变 false 但不进今天列表，下一轮仍是「上次完成 + 周期」（不会倒退），
+    ///     该条落在待办页「将来」区并显示下一次应做时刻；
+    ///   - 再勾一次 = 恢复本轮完成（只清 isDone，锚点不变），撤销→勾选→撤销 因此幂等、序列不漂移。
+    /// 一次性待办的 lastDoneDate 仍充当「最后状态变更时刻」：EventKit 双向同步靠它和
     /// 上次同步时刻比较，判断本地勾选与系统勾选谁更新（勾与取消都要记，否则取消无法判新旧）
     func toggleDone() {
         if repeatRule == nil {
@@ -384,9 +411,12 @@ extension TodoItem {
             return
         }
         if doneThisRound {
-            lastDoneDate = nil // 撤销本轮完成
+            isDone = true          // 撤销本轮：只打「本轮跳过」标记，lastDoneDate 留作序列锚点
+        } else if skippedThisRound {
+            isDone = false         // 再勾一次：恢复本轮完成，锚点与下一轮时刻都不变
         } else {
-            lastDoneDate = Date()
+            lastDoneDate = Date()  // 勾选本轮：锚点 = 实际完成时刻，并清掉可能残留的跳过标记
+            isDone = false
         }
     }
 
