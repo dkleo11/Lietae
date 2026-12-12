@@ -41,19 +41,25 @@ struct TodoScreen: View {
         }
     }
 
-    /// 已完成区：一次性待办看 isDone，循环待办看「本轮是否勾过」——
-    /// 循环待办的 isDone 还兼作「本轮已撤销」标记（见 skippedThisRound），
-    /// 直接 `isDone ||` 会把刚撤销掉的那一轮又列回已完成，所以必须按 repeatRule 分支。
+    /// 已完成区：一次性待办按 isDone；循环待办只有「已结束且最后一轮已完成」才进这里——
+    /// 这类条目没有「下一轮」可去，不收进来就会在待办/将来/已完成三区全无（审查 P2-2）。
+    /// 未结束的循环待办完成后仍只进「将来」预告下一次（见 upcoming），到期自动回「待办」区，三区互不重复。
     private var done: [TodoItem] {
-        todos.filter { $0.repeatRule != nil ? $0.doneThisRound : $0.isDone }
+        todos.filter { t in
+            if t.repeatRule == nil { return t.isDone }
+            return t.isRepeatEnded && t.doneThisRound
+        }
     }
 
     /// 将来区：一次性待办 = 未完成且截止日在今天之后（按整日比较）；
-    /// 循环待办 = 「下一轮」还没到的那条（含刚撤销本轮后推到下一轮的），
-    /// 这样未来日期的待办（以及循环的下一次）在待办页始终看得见，而不是等它到期才突然出现。
+    /// 循环待办 = 下一轮（nextDueDate）还没到的那条，含「本轮刚完成 / 刚撤销」后推到下一轮的情形，
+    /// 行尾显示下一次日期/时刻；这样未来日期的待办（以及循环的下一次）在待办页始终看得见。
     /// 与 active 互斥：active 只收 nextDue <= 现在 的循环待办与今天/逾期的一次性待办。
     private var upcoming: [TodoItem] {
         let today = LTData.startOfDay(now)
+        // 循环分支的「还没到」用实时 Date()，与 active 里 isDueForList 同一口径：
+        // now 每 30 秒才刷新一次，若用 now 判断，刚到期的条目可能在刷新间隙同时出现在两区。
+        let current = Date()
         return todos
             .filter { t in
                 guard !t.isDone || t.repeatRule != nil else { return false }
@@ -61,10 +67,13 @@ struct TodoScreen: View {
                     guard let due = t.dueDate else { return false }
                     return LTData.startOfDay(due) > today
                 }
-                // 循环待办：已结束 / 本轮已勾的不进（撤销态 doneThisRound 为 false，照常进「将来」）
-                guard !t.isRepeatEnded, !t.doneThisRound else { return false }
-                guard let next = t.nextDueDate else { return false }
-                return next > now
+                // 循环待办：只要没到循环结束日、下一轮还没到，就进「将来」。
+                // 刚完成本轮时 doneThisRound == true、nextDueDate 已是下一轮，同样落在这里：
+                // 用户看到的是下一次日期/时刻，而不是一条停在「已完成」里的旧条目。
+                // hour 类同一天多轮：doneThisRound 与 nextDueDate > now 是同一个判据
+                //（lastDone + N 小时 > now），到期那一刻两区判定同时翻转，不会出现消失窗口。
+                guard !t.isRepeatEnded, let next = t.nextDueDate else { return false }
+                return next > current
             }
             .sorted { a, b in
                 let ea = a.effectiveDue ?? .distantFuture
@@ -110,13 +119,7 @@ struct TodoScreen: View {
                 if !upcoming.isEmpty {
                     Section {
                         ForEach(upcoming) { todo in
-                            TodoRow(todo: todo, onEdit: { editing = todo },
-                                    onToggle: { toggle(todo) })
-                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                    Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
-                                        .tint(.blue)
-                                }
-                                .contextMenu { editMenu(todo) }
+                            upcomingRow(todo)
                         }
                         .onDelete { indexSet in
                             delete(at: indexSet, in: upcoming)
@@ -198,6 +201,34 @@ struct TodoScreen: View {
         Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
     }
 
+    /// 「将来」区一行：循环待办只预告下一次，不传 onToggle（圆圈保持空心、整行不点勾）；
+    /// 刚完成 / 刚撤销本轮（doneThisRound || skippedThisRound）的行额外给「撤销本轮完成」菜单，
+    /// 误勾后不用等到期就能撤回（审查 P2-4）。撤销走与待办区 toggle 同一条动画/写回路径，
+    /// 只是入口换成菜单——圆圈依旧不可点，避免提前勾掉下一轮。一次性行保持可勾 + 外层长按编辑。
+    @ViewBuilder
+    private func upcomingRow(_ todo: TodoItem) -> some View {
+        let isRepeat = todo.repeatRule != nil
+        let toggleAction: (() -> Void)? = isRepeat ? nil : { toggle(todo) }
+        let undoAction: (() -> Void)? = isRepeat && (todo.doneThisRound || todo.skippedThisRound)
+            ? { toggle(todo) } : nil
+        let row = TodoRow(todo: todo,
+                          animating: animatingID == todo.id,
+                          doneOverride: isRepeat ? false : nil,
+                          onEdit: { editing = todo },
+                          onToggle: toggleAction,
+                          onUndo: undoAction)
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
+                    .tint(.blue)
+            }
+        if undoAction != nil {
+            // 撤销菜单由 TodoRow 行内提供（撤销 + 编辑），这里不再叠外层 contextMenu
+            row
+        } else {
+            row.contextMenu { editMenu(todo) }
+        }
+    }
+
     private func toggle(_ todo: TodoItem) {
         Haptics.success()
         // 先播完成动画（圆点填充 + 划线 + 轻弹），再写状态让行淡出
@@ -248,6 +279,10 @@ struct TodoRow: View {
     var onEdit: (() -> Void)? = nil
     /// 圆圈点击回调（非 nil 时只有圆圈切换完成态；行本身不再整行点勾）
     var onToggle: (() -> Void)? = nil
+    /// 「撤销本轮完成」回调：只在传入时给行挂长按菜单项（原因为「将来」区循环行圆圈不可点，
+    /// 误勾后需要撤回本轮，审查 P2-4）。菜单里同时带「编辑」（onEdit 非 nil 时），
+    /// 因为行内 contextMenu 会盖住调用方外层那个，二者不叠加。
+    var onUndo: (() -> Void)? = nil
 
     private var dueText: (String, Color)? {
         // displayDue：撤销了「循环最后一轮」时退回被撤掉的那一轮，其余与 effectiveDue 相同
@@ -296,7 +331,15 @@ struct TodoRow: View {
 
     var body: some View {
         let done = doneNow || animating
-        HStack(spacing: 10) {
+        row(done: done)
+    }
+
+    /// 行内容 + 可选的「撤销本轮完成」长按菜单：只有调用方传入 onUndo 时才挂 contextMenu
+    ///（不传时保持旧行为，菜单仍由调用方外层挂，两个 contextMenu 不叠加）。
+    /// 菜单里补「编辑」一项，因为行内 contextMenu 会盖住外层那个，否则这两行会丢编辑入口。
+    @ViewBuilder
+    private func row(done: Bool) -> some View {
+        let content = HStack(spacing: 10) {
             if let onToggle {
                 // 命中区放大到 38×38 但圆圈视觉不变；不传 onToggle 时（时间线日卡）保持整行点勾
                 completionCircle(done: done)
@@ -350,6 +393,18 @@ struct TodoRow: View {
                 .fill(animating ? Color.accentColor.opacity(0.12) : Color.clear)
         )
         .contentShape(Rectangle())
+        if let onUndo {
+            content.contextMenu {
+                Button(action: onUndo) {
+                    Label("撤销本轮完成", systemImage: "arrow.uturn.backward")
+                }
+                if let onEdit {
+                    Button(action: onEdit) { Label("编辑", systemImage: "pencil") }
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -382,7 +437,9 @@ struct TodoEditor: View {
 
     /// 编辑模式：把已有待办的字段拆回编辑器的开关态。
     /// dueDate：新建时的默认截止日（时间线日卡右上角 + 用它落在当前选中日）；编辑已有待办时忽略。
-    init(todo: TodoItem? = nil, dueDate: Date? = nil) {
+    /// defaultHasTime：新建且指定了 dueDate 时是否一进来就点亮「指定时间」（时间线日卡 + 传 true，
+    /// 用户打开就能改时刻）；待办页「新待办」保持默认 false，只预选日期。
+    init(todo: TodoItem? = nil, dueDate: Date? = nil, defaultHasTime: Bool = false) {
         self.todo = todo
         _title = State(initialValue: todo?.title ?? "")
         if let due = todo?.dueDate {
@@ -391,9 +448,11 @@ struct TodoEditor: View {
             _dueTime = State(initialValue: due)
             _hasTime = State(initialValue: due != LTData.startOfDay(due))
         } else if let dueDate {
-            // 新建且指定默认日期：只预选「指定日期」（当天 0 点口径），时刻仍默认不指定
+            // 新建且指定默认日期：预选「指定日期」；defaultHasTime 时同时打开「指定时间」，
+            // 时刻用下面合成的「所选日 + 当前时/分」，打开即可见、可改
             _hasDate = State(initialValue: true)
             _dueDate = State(initialValue: dueDate)
+            _hasTime = State(initialValue: defaultHasTime)
             // 时刻分量取「当前时刻」，避免用户后来打开「指定时间」时看到退化的 00:00；
             // 与 composedDue 的合成口径一致（当天 0 点 + dueTime 的时/分）
             let day = LTData.startOfDay(dueDate)
