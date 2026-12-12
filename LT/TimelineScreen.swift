@@ -49,6 +49,10 @@ struct TimelineScreen: View {
     /// 刚结束上一条记录的时刻：紧接着选下一项时，新记录从这一刻开始，
     /// 消除「点结束」到「选下一项」之间几秒钟的未记录空档
     @State private var pendingChainStart: Date?
+    /// 计划卡/待办卡的完成计数刷新令牌。行内勾选走 @ObservedObject 只重绘本行，
+    /// 而「已勾/总数」是在本视图（卡头）算的；不引用这个值，卡头计数会一直停在旧值，
+    /// 要等别的状态变化（或重启）才重数。行内回调、待办卡点击各把它 +1。
+    @State private var cardCountTick = 0
     /// 时间线排序：true=正序（0点→24点），false=倒序（24点→0点）。
     /// 用 @AppStorage 持久化（键 lt.timelineAscending，默认 true = 正序）：
     /// 原来只放在 @State 里，切到倒序后杀掉 App 再进就变回正序。
@@ -178,7 +182,11 @@ struct TimelineScreen: View {
     /// 与计划页周视图同款 iOS 17 原生 paging——跟手、松手吸附、拖动中相邻日内容随手可见，
     /// 动画是系统滚动原生行为，随时可被打断。纵向滚动由每页自己的 ScrollView 负责。
     private var dayPager: some View {
-        ScrollView(.horizontal) {
+        // 在 body 直接求值的这一层读一次刷新令牌，建立本视图的依赖：
+        // 各日页内容由 LazyHStack 的子视图懒构建（dayPlanCard/dayTodoCard 在那里才求值），
+        // 卡头计数又是在本视图的 @State 上算的——令牌 +1 时本视图 body 必须重新求值才会重数。
+        let _ = cardCountTick
+        return ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(-728...728, id: \.self) { offset in
                     dayPage(LTData.addDays(anchorDay, offset))
@@ -341,6 +349,9 @@ struct TimelineScreen: View {
     /// 空日期也保留标题行（右上角 + 是新增入口；整卡隐藏会让空日期完全没有添加入口）。
     private func dayPlanCard(_ d: Date) -> some View {
         let points = dayPlans(d)
+        // 引用刷新令牌：勾选/取消发生在 PlanPointRow 内部，它只重绘自己；
+        // 这里重数前先读一次 Tick 建立依赖，回调 +1 后卡头计数立即刷新
+        let _ = cardCountTick
         let done = points.filter { $0.isDone }.count
         // 未排时段 ≥2 条才给排序入口：一条没有可调的顺序，已排时段的先后由时间轴决定。
         // dayPlans 已按 sortOrder→text 排好，这里过滤后顺序不变，与计划页看到的一致。
@@ -398,7 +409,14 @@ struct TimelineScreen: View {
             } else {
                 ForEach(points.prefix(6)) { p in
                     // 只读展示：长按菜单保留「标记完成」，不出现「安排时间」（时间线没有排时段面板）
-                    PlanPointRow(item: p, showsHour: p.isScheduled, allowsSchedule: false, onSchedule: {})
+                    PlanPointRow(
+                        item: p,
+                        showsHour: p.isScheduled,
+                        allowsSchedule: false,
+                        // 勾选/取消后 +1：本卡卡头的 done/总数在父视图算，行内重绘不会让它失效
+                        onDoneChange: { cardCountTick &+= 1 },
+                        onSchedule: {}
+                    )
                 }
                 if points.count > 6 {
                     Text("还有 \(points.count - 6) 条，可在「计划」页查看")
@@ -423,6 +441,8 @@ struct TimelineScreen: View {
     private func dayTodoCard(_ d: Date) -> some View {
         let todos = dayTodos(d)
         let today = isToday(d)
+        // 同计划卡：点击勾选发生在 TodoRow/本视图手势里，先读一次 Tick 建立依赖重数
+        let _ = cardCountTick
         let done = todos.filter { $0.isDone(on: d) }.count
         let visible = Array(todos.prefix(8))
         let remaining = todos.count - visible.count
@@ -467,6 +487,7 @@ struct TimelineScreen: View {
                                 todo.toggleDone()
                                 LTData.save(context)
                             }
+                            cardCountTick &+= 1   // 本卡卡头 done/总数由本视图算，勾选后立即重数
                             Haptics.success()
                             // 与待办页一致：一次性待办勾选即时回写系统提醒（循环待办不回写、关同步不打扰）
                             if todo.repeatRule == nil, EventKitSync.shared.autoSync {
