@@ -41,19 +41,21 @@ struct TodoScreen: View {
         }
     }
 
-    /// 已完成区：一次性待办看 isDone，循环待办看「本轮是否勾过」——
-    /// 循环待办的 isDone 还兼作「本轮已撤销」标记（见 skippedThisRound），
-    /// 直接 `isDone ||` 会把刚撤销掉的那一轮又列回已完成，所以必须按 repeatRule 分支。
+    /// 已完成区：只列一次性待办。循环待办完成后不再进这里——下一轮交给「将来」区预告
+    ///（见 upcoming），到期后自动回「待办」区再勾、继续顺延，三区互不重复。
     private var done: [TodoItem] {
-        todos.filter { $0.repeatRule != nil ? $0.doneThisRound : $0.isDone }
+        todos.filter { $0.repeatRule == nil && $0.isDone }
     }
 
     /// 将来区：一次性待办 = 未完成且截止日在今天之后（按整日比较）；
-    /// 循环待办 = 「下一轮」还没到的那条（含刚撤销本轮后推到下一轮的），
-    /// 这样未来日期的待办（以及循环的下一次）在待办页始终看得见，而不是等它到期才突然出现。
+    /// 循环待办 = 下一轮（nextDueDate）还没到的那条，含「本轮刚完成 / 刚撤销」后推到下一轮的情形，
+    /// 行尾显示下一次日期/时刻；这样未来日期的待办（以及循环的下一次）在待办页始终看得见。
     /// 与 active 互斥：active 只收 nextDue <= 现在 的循环待办与今天/逾期的一次性待办。
     private var upcoming: [TodoItem] {
         let today = LTData.startOfDay(now)
+        // 循环分支的「还没到」用实时 Date()，与 active 里 isDueForList 同一口径：
+        // now 每 30 秒才刷新一次，若用 now 判断，刚到期的条目可能在刷新间隙同时出现在两区。
+        let current = Date()
         return todos
             .filter { t in
                 guard !t.isDone || t.repeatRule != nil else { return false }
@@ -61,10 +63,13 @@ struct TodoScreen: View {
                     guard let due = t.dueDate else { return false }
                     return LTData.startOfDay(due) > today
                 }
-                // 循环待办：已结束 / 本轮已勾的不进（撤销态 doneThisRound 为 false，照常进「将来」）
-                guard !t.isRepeatEnded, !t.doneThisRound else { return false }
-                guard let next = t.nextDueDate else { return false }
-                return next > now
+                // 循环待办：只要没到循环结束日、下一轮还没到，就进「将来」。
+                // 刚完成本轮时 doneThisRound == true、nextDueDate 已是下一轮，同样落在这里：
+                // 用户看到的是下一次日期/时刻，而不是一条停在「已完成」里的旧条目。
+                // hour 类同一天多轮：doneThisRound 与 nextDueDate > now 是同一个判据
+                //（lastDone + N 小时 > now），到期那一刻两区判定同时翻转，不会出现消失窗口。
+                guard !t.isRepeatEnded, let next = t.nextDueDate else { return false }
+                return next > current
             }
             .sorted { a, b in
                 let ea = a.effectiveDue ?? .distantFuture
@@ -110,8 +115,15 @@ struct TodoScreen: View {
                 if !upcoming.isEmpty {
                     Section {
                         ForEach(upcoming) { todo in
-                            TodoRow(todo: todo, onEdit: { editing = todo },
-                                    onToggle: { toggle(todo) })
+                            // 循环待办在「将来」只预告下一次：不传 onToggle、完成态按 false 画空心圆，
+                            // 单击行不改完成态（未到期就勾会把下一轮再往后推）；右滑/长按编辑保留。
+                            // 一次性待办保持原行为：可点圆圈切换。
+                            let isRepeat = todo.repeatRule != nil
+                            let toggleAction: (() -> Void)? = isRepeat ? nil : { toggle(todo) }
+                            TodoRow(todo: todo,
+                                    doneOverride: isRepeat ? false : nil,
+                                    onEdit: { editing = todo },
+                                    onToggle: toggleAction)
                                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                     Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
                                         .tint(.blue)
@@ -382,7 +394,9 @@ struct TodoEditor: View {
 
     /// 编辑模式：把已有待办的字段拆回编辑器的开关态。
     /// dueDate：新建时的默认截止日（时间线日卡右上角 + 用它落在当前选中日）；编辑已有待办时忽略。
-    init(todo: TodoItem? = nil, dueDate: Date? = nil) {
+    /// defaultHasTime：新建且指定了 dueDate 时是否一进来就点亮「指定时间」（时间线日卡 + 传 true，
+    /// 用户打开就能改时刻）；待办页「新待办」保持默认 false，只预选日期。
+    init(todo: TodoItem? = nil, dueDate: Date? = nil, defaultHasTime: Bool = false) {
         self.todo = todo
         _title = State(initialValue: todo?.title ?? "")
         if let due = todo?.dueDate {
@@ -391,9 +405,11 @@ struct TodoEditor: View {
             _dueTime = State(initialValue: due)
             _hasTime = State(initialValue: due != LTData.startOfDay(due))
         } else if let dueDate {
-            // 新建且指定默认日期：只预选「指定日期」（当天 0 点口径），时刻仍默认不指定
+            // 新建且指定默认日期：预选「指定日期」；defaultHasTime 时同时打开「指定时间」，
+            // 时刻用下面合成的「所选日 + 当前时/分」，打开即可见、可改
             _hasDate = State(initialValue: true)
             _dueDate = State(initialValue: dueDate)
+            _hasTime = State(initialValue: defaultHasTime)
             // 时刻分量取「当前时刻」，避免用户后来打开「指定时间」时看到退化的 00:00；
             // 与 composedDue 的合成口径一致（当天 0 点 + dueTime 的时/分）
             let day = LTData.startOfDay(dueDate)

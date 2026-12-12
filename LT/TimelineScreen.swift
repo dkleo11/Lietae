@@ -314,7 +314,8 @@ struct TimelineScreen: View {
                 PlanQuickAddSheet(day: target.day, sortOrder: target.planSortOrder)
             }
             .sheet(item: $addingTodoDay) { target in
-                TodoEditor(dueDate: target.day)
+                // 时间线日卡 + 打开即默认指定时间（值 = 所选日 + 当前时分），只选日期的可关掉
+                TodoEditor(dueDate: target.day, defaultHasTime: true)
             }
             // 今日计划卡「调整顺序」：复用计划页同一面板，拖完即写 sortOrder，两处顺序同步
             .sheet(isPresented: $showOrderSheet) {
@@ -478,6 +479,8 @@ struct TimelineScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 ForEach(visible) { todo in
+                    // showsDue: false —— 卡头已写明「今日/当日」，行尾不再重复日期；
+                    // 指定了时刻的待办由 TodoRow 的 timeBadge 单独显示「14:30」，保存后立即可见
                     TodoRow(todo: todo, showsDue: false, doneOverride: today ? nil : todo.isDone(on: d), onEdit: { editingTodo = todo })
                         .contentShape(Rectangle())
                         .onTapGesture {
