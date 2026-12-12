@@ -850,6 +850,9 @@ private struct PlanQuickAddSheet: View {
 
     @State private var text = ""
     @FocusState private var focused: Bool
+    /// 保存进行中标志：第一次点「保存」立刻置 true，异步窗口内的重复点击直接丢弃，
+    /// 保证同一个 sheet 会话最多只插入一条计划
+    @State private var saving = false
 
     private var trimmed: String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -874,20 +877,30 @@ private struct PlanQuickAddSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("保存") { save() }
                         .fontWeight(.semibold)
-                        .disabled(trimmed.isEmpty)
+                        // 空文本或保存进行中都不允许再触发
+                        .disabled(trimmed.isEmpty || saving)
                 }
             }
             // 新建即聚焦：少点一次
             .onAppear { focused = true }
         }
+        // 单行输入不需要全屏；medium 半屏即可（键盘弹出时系统会整体上移）
+        .presentationDetents([.medium])
     }
 
     private func save() {
+        // 连点守卫：点击立即置位并在按钮上禁用，之后的重复调用一律忽略
+        guard !saving else { return }
+        saving = true
         // 中文输入法：先收起焦点提交组合文字，再读值（与 TodoEditor 同款处理）
         focused = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !s.isEmpty else { return }
+            guard !s.isEmpty else {
+                // 兜底：文本为空则解锁，让用户补字后再点（正常路径按钮已禁用，走不到这里）
+                saving = false
+                return
+            }
             let p = PlanItem(context: context)
             p.date = LTData.startOfDay(day)
             p.text = s
@@ -899,6 +912,7 @@ private struct PlanQuickAddSheet: View {
             p.sortOrder = sortOrder
             LTData.save(context)
             Haptics.success()
+            // 关闭 sheet，本会话不再接受保存；视图销毁后 saving 随之释放
             dismiss()
         }
     }

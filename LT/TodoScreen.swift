@@ -355,7 +355,16 @@ struct TodoEditor: View {
             // 新建且指定默认日期：只预选「指定日期」（当天 0 点口径），时刻仍默认不指定
             _hasDate = State(initialValue: true)
             _dueDate = State(initialValue: dueDate)
-            _dueTime = State(initialValue: dueDate)
+            // 时刻分量取「当前时刻」，避免用户后来打开「指定时间」时看到退化的 00:00；
+            // 与 composedDue 的合成口径一致（当天 0 点 + dueTime 的时/分）
+            let day = LTData.startOfDay(dueDate)
+            let nowHM = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            _dueTime = State(initialValue: Calendar.current.date(
+                bySettingHour: nowHM.hour ?? 0,
+                minute: nowHM.minute ?? 0,
+                second: 0,
+                of: day
+            ) ?? day)
         }
         if let rule = todo?.repeatRule {
             let parts = rule.split(separator: ":", maxSplits: 1)
