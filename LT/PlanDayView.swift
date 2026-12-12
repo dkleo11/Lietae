@@ -472,8 +472,9 @@ struct PlanDayView: View {
         item.text = text
         item.isDone = false
         item.clearSchedule()
-        // 追加到当天末尾：当天已有条目的最大排序值 +1（当天还没有条目时为 0）
-        item.sortOrder = (items.map { $0.sortOrder }.max() ?? -1) + 1
+        // 追加到当天末尾：当天已有条目的最大排序值 +1（当天还没有条目时为 0）。
+        // 走 sortOrderAtEnd 的饱和加法：极端 sortOrder 数据下不会溢出 trap
+        item.sortOrder = PlanItem.sortOrderAtEnd(of: Array(items))
         LTData.save(context)
         newPoint = ""
         Haptics.light()
@@ -1151,6 +1152,13 @@ struct PlanPointRow: View {
     var allowsSchedule: Bool = true
     let onSchedule: () -> Void
 
+    /// 「修改日期」面板：点菜单时先按当前日期初始化选中值
+    @State private var moveDate = Date()
+    @State private var showDateSheet = false
+    /// 保存时先只挂起目标日、收起面板；真正落库放到 onDismiss，
+    /// 保证 sheet 关完、承载它的行才因改日期离开本页
+    @State private var pendingMoveDay: Date?
+
     var body: some View {
         HStack(spacing: 10) {
             CompletionCircle(done: item.isDone, size: 21)
@@ -1187,6 +1195,18 @@ struct PlanPointRow: View {
             Haptics.light()
         }
         .contextMenu {
+            // 日页与时间线页共用这一行：两处都能改日期
+            Button {
+                // 上下文菜单收起后再弹面板：菜单动作里同步弹 sheet 会被收起动画吞掉。
+                // 只跳一个主线程 runloop（不再用固定 250ms）：置位随下一帧提交，
+                // 既避开菜单收起的同一事务，又不给行被回收留出可静默丢失置位的窗口
+                moveDate = LTData.startOfDay(item.date ?? Date())
+                DispatchQueue.main.async {
+                    showDateSheet = true
+                }
+            } label: {
+                Label("修改日期", systemImage: "calendar")
+            }
             if allowsSchedule {
                 Button {
                     onSchedule()
@@ -1202,6 +1222,66 @@ struct PlanPointRow: View {
                 Label(item.isDone ? "标记未完成" : "标记完成", systemImage: "circle")
             }
         }
+        .sheet(isPresented: $showDateSheet, onDismiss: commitPendingMove) {
+            NavigationStack {
+                Form {
+                    Section {
+                        DatePicker("日期", selection: $moveDate, displayedComponents: .date)
+                    } footer: {
+                        if item.isScheduled {
+                            Text("已排时段会原样保留（\(Fmt.minuteRange(item.startMinuteResolved, item.endMinuteResolved))），只改它属于哪一天。")
+                        } else {
+                            Text("计划会移到所选日期，仍留在未安排时段的列表里。")
+                        }
+                    }
+                }
+                .navigationTitle("修改日期")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("取消") { showDateSheet = false }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("保存") { moveToDate() }
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 只改 date：hour / startMinute / endMinute（时段）与完成态一律不动，
+    /// 未排时段的条目保持未排，sortOrder 仅在目标日撞号时才顺延到末尾。
+    /// 这里不直接写库：改日期会让这一行立刻离开本页数据（日页按天过滤、时间线按天过滤），
+    /// 若和关闭 sheet 在同一事务里写 date，承载面板的行会先被销毁，sheet 时序未定义。
+    /// 所以只挂起目标日并先收起面板，真正落库交给 onDismiss（commitPendingMove）。
+    private func moveToDate() {
+        // 云同步 / 清空可能已删掉这条：脱离 context 后写入会被静默丢弃
+        guard item.managedObjectContext != nil else {
+            showDateSheet = false
+            return
+        }
+        let newDay = LTData.startOfDay(moveDate)
+        if let current = item.date, LTData.isSameDay(current, newDay) {
+            showDateSheet = false
+            return
+        }
+        pendingMoveDay = newDay
+        showDateSheet = false
+    }
+
+    /// 面板完全收起后才落库：此时行还在，写完 date 行才消失，不会再出现
+    /// 「呈现 sheet 的视图随保存同一事务被移除」的时序问题。
+    /// 取消 / 下滑关闭不会挂起目标日，这里直接返回。
+    private func commitPendingMove() {
+        guard let newDay = pendingMoveDay else { return }
+        pendingMoveDay = nil
+        // 面板开着这段时间里，云同步 / 清空也可能删掉了这条
+        guard item.managedObjectContext != nil else { return }
+        item.date = newDay
+        item.sortOrder = item.sortOrderAfterMoving(to: newDay, in: context)
+        LTData.save(context)
+        Haptics.light()
     }
 }
 
@@ -1221,13 +1301,16 @@ struct PlanBlockEditor: View {
     let target: PlanEditorTarget
 
     @State private var text: String
+    /// 这条计划属于哪一天（可改：时段只存分钟数，换日期不换时刻）
+    @State private var dayDate: Date
     @State private var startDate: Date
     @State private var endDate: Date
     @FocusState private var focused: Bool
 
     init(target: PlanEditorTarget) {
         self.target = target
-        let day = LTData.startOfDay(target.date)
+        // 已有条目用它自己的日期兜底：理论上等于 target.date，防止跨页复用时错天
+        let day = LTData.startOfDay(target.existing?.date ?? target.date)
         var startMinute = max(0, min(1435, target.defaultStart))
         var endMinute = min(1440, startMinute + 60)
         if let existing = target.existing, existing.isScheduled {
@@ -1235,6 +1318,7 @@ struct PlanBlockEditor: View {
             endMinute = max(startMinute + 5, min(1440, existing.endMinuteResolved))
         }
         _text = State(initialValue: target.existing?.text ?? "")
+        _dayDate = State(initialValue: day)
         _startDate = State(initialValue: day.addingTimeInterval(TimeInterval(startMinute * 60)))
         _endDate = State(initialValue: day.addingTimeInterval(TimeInterval(endMinute * 60)))
     }
@@ -1266,14 +1350,15 @@ struct PlanBlockEditor: View {
                 } header: {
                     Text("计划内容")
                 } footer: {
-                    Text("会出现在 \(Fmt.fullDay(target.date)) 的时间轴上。")
+                    Text("会出现在 \(Fmt.fullDay(dayDate)) 的时间轴上。")
                 }
 
                 Section {
+                    DatePicker("日期", selection: $dayDate, displayedComponents: .date)
                     DatePicker("开始", selection: $startDate, displayedComponents: .hourAndMinute)
                     DatePicker("结束", selection: $endDate, displayedComponents: .hourAndMinute)
                 } header: {
-                    Text("时段")
+                    Text("日期与时段")
                 } footer: {
                     Text("时长 \(durationMinutes) 分钟")
                 }
@@ -1324,7 +1409,7 @@ struct PlanBlockEditor: View {
     }
 
     private func date(forMinute minute: Int) -> Date {
-        let day = LTData.startOfDay(target.date)
+        let day = LTData.startOfDay(dayDate)
         return day.addingTimeInterval(TimeInterval(max(0, min(1440, minute)) * 60))
     }
 
@@ -1344,12 +1429,19 @@ struct PlanBlockEditor: View {
             guard existing.managedObjectContext != nil else { dismiss(); return }
             item = existing
         } else {
+            // 新建即已排时段的条目也要有当天末尾的 sortOrder：
+            // 之后「移除时间安排」回到未排列表时不会与当天其它条目撞 0。
+            // 在插入前取 max + 1（口径与日页 addPoint 一致，不会把自身默认 0 算进最大值；
+            // 极端 sortOrder 数据的饱和加法见 PlanItem.sortOrderAtEnd）
+            let nextOrder = PlanItem.sortOrderAtEnd(of: LTData.fetchPlanItems(on: dayDate, in: context))
             item = PlanItem(context: context)
             item.id = UUID()
-            item.date = LTData.startOfDay(target.date)
             item.isDone = false
+            item.sortOrder = nextOrder
         }
         item.text = value
+        // 日期统一写当天 0 点：改日期只换「属于哪一天」，hour/startMinute/endMinute 原样保留
+        item.date = LTData.startOfDay(dayDate)
         item.setSchedule(startMinute: start, endMinute: end)
         LTData.save(context)
         Haptics.success()
