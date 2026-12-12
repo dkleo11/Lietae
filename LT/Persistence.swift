@@ -307,7 +307,39 @@ extension TodoItem {
         }
     }
 
-    /// 下次应完成日：从未勾过的，截止日就是首轮；勾过则从上次完成往后推
+    /// 首轮截止日（dueDate）是否带**明确时刻**：编辑器「只选日期」存当天 0 点，
+    /// 时/分都为 0 就按纯日期处理。带明确时刻的循环待办，后续每一轮都该落回这个钟点
+    ///（见 nextDueDate）：否则「每 3 天 17:00」在 10:54 勾完成，下一轮就被带偏成 10:54，
+    /// 之后每轮都漂在勾选时刻上（条目名「今日17:00」与实际时刻对不上）。
+    private var repeatHasDueClock: Bool {
+        guard let rule = repeatRule, let sep = rule.firstIndex(of: ":") else { return false }
+        // hour 类按「上次完成 + N 小时」滚动对齐，钟点是相对量，不能被钉回首轮时刻
+        if String(rule[..<sep]) == "hour" { return false }
+        guard let due = dueDate else { return false }
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: due)
+        return (comps.hour ?? 0) != 0 || (comps.minute ?? 0) != 0
+    }
+
+    /// 把 date 的「时/分」换成 reference 的时/分（秒归 0），**年月日不动**。
+    /// 日期部分先取分量再重建，跨 DST 由 Calendar 处理（当天不存在的钟点由 cal.date(from:) 顺延或返回 nil，
+    /// nil 时调用方退回未对齐的值，宁可不改也不丢日期）。
+    private static func clockAligned(_ date: Date, clockOf reference: Date,
+                                     calendar cal: Calendar) -> Date? {
+        var comps = cal.dateComponents([.year, .month, .day], from: date)
+        let clock = cal.dateComponents([.hour, .minute], from: reference)
+        comps.hour = clock.hour
+        comps.minute = clock.minute
+        comps.second = 0
+        return cal.date(from: comps)
+    }
+
+    /// 下次应完成日：从未勾过的，截止日就是首轮；勾过则从上次完成往后推。
+    /// 首轮截止日带明确时刻（非 0 点）时，推出来的下一轮要把时/分落回 dueDate 的钟点：
+    /// 例 dueDate = 12/12 17:00、day:3，10:54 勾完成 → 下一轮 12/15 17:00（不是 12/15 10:54），
+    /// 18:30 勾完成 → 仍是 12/15 17:00。日期仍按「上次完成 + 周期」用 Calendar 推（跨月/跨年/跨 DST 不按秒数），
+    /// 只换钟点，所以勾得早/晚都不影响「哪天」。
+    /// 纯日期（dueDate 存当天 0 点）维持旧口径：锚点 + 周期、保留完成时刻，不要改成对齐钟点。
+    /// hour 类周期也不套这一层：每 N 小时必须从上次完成时刻往前滚（见 lastDoneCountsForRound 的「勿改回」注释）。
     var nextDueDate: Date? {
         guard let rule = repeatRule, let sep = rule.firstIndex(of: ":") else { return dueDate }
         if lastDoneDate == nil { return dueDate }
@@ -315,14 +347,20 @@ extension TodoItem {
         let n = Int(String(rule[rule.index(after: sep)...])) ?? 1
         let base = lastDoneDate ?? Date()
         let cal = Calendar.current
+        let advanced: Date
         switch kind {
-        case "hour": return cal.date(byAdding: .hour, value: n, to: base) ?? base
-        case "day": return cal.date(byAdding: .day, value: n, to: base) ?? base
-        case "week": return cal.date(byAdding: .weekOfYear, value: n, to: base) ?? base
-        case "month": return cal.date(byAdding: .month, value: n, to: base) ?? base
-        case "year": return cal.date(byAdding: .year, value: n, to: base) ?? base
+        case "hour": advanced = cal.date(byAdding: .hour, value: n, to: base) ?? base
+        case "day": advanced = cal.date(byAdding: .day, value: n, to: base) ?? base
+        case "week": advanced = cal.date(byAdding: .weekOfYear, value: n, to: base) ?? base
+        case "month": advanced = cal.date(byAdding: .month, value: n, to: base) ?? base
+        case "year": advanced = cal.date(byAdding: .year, value: n, to: base) ?? base
         default: return dueDate
         }
+        if repeatHasDueClock, let due = dueDate,
+           let aligned = TodoItem.clockAligned(advanced, clockOf: due, calendar: cal) {
+            return aligned
+        }
+        return advanced
     }
 
     /// 有效截止时刻：循环待办看本轮 nextDueDate（首轮即 dueDate），一次性看 dueDate。
@@ -428,6 +466,13 @@ extension TodoItem {
         while candidate < dayStart {
             guard let next = cal.date(byAdding: component, value: n, to: candidate), next > candidate else { return nil }
             candidate = next
+        }
+        // 与 nextDueDate 同一口径：首轮 dueDate 带明确时刻的循环，每一轮的钟点都落回那个时/分，
+        // 否则时间线未来日卡 / 日视图时间轴会按勾选时刻（如 10:54）画，与待办页「下一轮 17:00」对不上。
+        // hour 类不套（见 repeatHasDueClock）；纯日期原样返回。
+        if repeatHasDueClock, let due = dueDate,
+           let aligned = TodoItem.clockAligned(candidate, clockOf: due, calendar: cal) {
+            candidate = aligned
         }
         guard candidate < dayEnd else { return nil }
         // 循环结束日按整日比较：这一轮落在结束日当天仍算有效
