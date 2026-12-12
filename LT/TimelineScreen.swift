@@ -377,8 +377,8 @@ struct TimelineScreen: View {
                 Button {
                     addingPlanDay = DayAddTarget(
                         day: LTData.startOfDay(d),
-                        // 追加到当天末尾：当天已有未排时段条目的最大 sortOrder + 1（没有则为 0）
-                        planSortOrder: (unscheduled.map { $0.sortOrder }.max() ?? -1) + 1
+                        // 追加到当天末尾：与计划页/计划块编辑器同一口径（最大值 +1，含 Int32 饱和加法）
+                        planSortOrder: PlanItem.sortOrderAtEnd(of: unscheduled)
                     )
                 } label: {
                     Image(systemName: "plus.circle.fill")

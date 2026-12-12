@@ -114,6 +114,9 @@ struct PlanDayView: View {
 
     /// 当天带具体时刻的提醒事项：一次性看 dueDate、循环看当天那一轮；
     /// 只取未完成的（完成后从时间轴消失），00:00 视为「只选了日期」不算具体时刻。
+    /// 循环待办的撤销态与时间线今日卡/待办页同口径（审查 P1-2）：
+    /// 普通撤销不再把被撤的那一轮画到当天，只有下一轮恰好落在当天时按下一轮时刻画；
+    /// 撤销最后一轮（循环已结束的残留态）没有「下一轮」，退回被撤那轮的真实时刻保留，不虚构时刻。
     private var timedTodos: [TimedTodo] {
         allTodos.compactMap { t in
             if t.repeatRule == nil {
@@ -121,9 +124,36 @@ struct PlanDayView: View {
                 guard let m = Self.timedMinute(of: due) else { return nil }
                 return TimedTodo(todo: t, minute: m)
             }
-            // 循环待办：当天这一轮、本轮未勾、循环未结束
-            guard !t.doneThisRound, !t.isRepeatEnded,
-                  let occ = t.repeatOccurrence(on: date),
+            // 循环待办：本轮已勾（含已勾完的最后一轮）都不再画
+            guard !t.doneThisRound else { return nil }
+            // 循环已结束：撤销了最后一轮的残留态（isSkipAfterEnd）没有下一轮可画，
+            // 与时间线今日卡一致要保留、可点开补勾；按被撤那轮的真实时刻（displayDue = lastDoneDate）
+            // 落块，那一刻不在本日（次日之后还没补勾）就不画——日轴按小时定位，不给它虚构一个时刻。
+            // 只选了日期（00:00）的同样不进按小时定位的时间轴。
+            if t.isRepeatEnded {
+                guard t.isSkipAfterEnd,
+                      let due = t.displayDue, LTData.isSameDay(due, date),
+                      let m = Self.timedMinute(of: due) else { return nil }
+                return TimedTodo(todo: t, minute: m)
+            }
+            // 本轮被撤销（普通跳过）：锚点还是被撤掉的那一轮，repeatOccurrence 会把它算到本日，
+            // 不能再按旧那轮画（会与时间线今日卡/待办页的「推到下一轮」矛盾）。
+            // 真正待做的是下一轮（nextDueDate），落在本日就按下一轮时刻画
+            //（hour 规则的同日下一轮、次轮当天页）；其余日子只跳过被撤掉的那一轮，
+            // 再往后的轮次仍按周期序列画（与时间线未来日卡同源）。
+            if t.skippedThisRound {
+                if let next = t.nextDueDate, LTData.isSameDay(next, date),
+                   let m = Self.timedMinute(of: next) {
+                    return TimedTodo(todo: t, minute: m)
+                }
+                guard let occ = t.repeatOccurrence(on: date) else { return nil }
+                // 被撤掉的那一轮 = 锚点（lastDoneDate）所在的轮次，它当天不再以未完成的样子出现
+                if let last = t.lastDoneDate, LTData.isSameDay(occ, last) { return nil }
+                guard let m = Self.timedMinute(of: occ) else { return nil }
+                return TimedTodo(todo: t, minute: m)
+            }
+            // 普通循环待办：当天这一轮、本轮未勾、循环未结束
+            guard let occ = t.repeatOccurrence(on: date),
                   let m = Self.timedMinute(of: occ) else { return nil }
             return TimedTodo(todo: t, minute: m)
         }
