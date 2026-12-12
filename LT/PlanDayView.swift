@@ -1207,6 +1207,9 @@ struct PlanPointRow: View {
     @State private var rowSheet: PlanRowSheet?
     /// 「修改时段」面板的编辑目标：在菜单动作里算好（含默认起点），下一帧再弹面板
     @State private var blockTarget: PlanEditorTarget?
+    /// 本次呈现的是哪个分支的快照：`onDismiss` 触发时 `rowSheet` 已被系统置空，
+    /// 只有靠这份快照才能区分「改日期」（onDismiss 里落库）与「改时段」（绝不落库）。
+    @State private var presentedRoute: PlanRowSheet?
     /// 保存时先只挂起目标日、收起面板；真正落库放到 onDismiss，
     /// 保证 sheet 关完、承载它的行才因改日期离开本页
     @State private var pendingMoveDay: Date?
@@ -1272,6 +1275,11 @@ struct PlanPointRow: View {
                 // 收起动画结束后的下一帧再置位弹面板，避免 sheet 被 contextMenu 收起吞掉。
                 // 只跳一个主线程 runloop（不再用固定 250ms）：置位随下一帧提交，
                 // 既避开菜单收起的同一事务，又不给行被回收留出可静默丢失置位的窗口
+                //
+                // 显式互斥（审查 P2-2）：两个分支共用一个 onDismiss，pendingMoveDay 是唯一的跨分支通道。
+                // 若改日期那次 onDismiss 因行被移除而未触发，残留的目标日会被本面板收起时静默落库。
+                // 这里先清掉它，把「时段分支不带改日期残留」从约定变成显式保证。
+                pendingMoveDay = nil
                 blockTarget = PlanEditorTarget(
                     date: item.date ?? LTData.startOfDay(Date()),
                     existing: item,
@@ -1279,6 +1287,7 @@ struct PlanPointRow: View {
                     defaultStart: item.isScheduled ? item.startMinuteResolved : currentHourMinute
                 )
                 DispatchQueue.main.async {
+                    presentedRoute = .block
                     rowSheet = .block
                 }
             } label: {
@@ -1290,6 +1299,7 @@ struct PlanPointRow: View {
                 // 既避开菜单收起的同一事务，又不给行被回收留出可静默丢失置位的窗口
                 moveDate = LTData.startOfDay(item.date ?? Date())
                 DispatchQueue.main.async {
+                    presentedRoute = .date
                     rowSheet = .date
                 }
             } label: {
@@ -1357,11 +1367,15 @@ struct PlanPointRow: View {
         return (comps.hour ?? 0) * 60
     }
 
-    /// 面板完全收起后的善后：改时段分支只需清掉临时编辑目标；
-    /// 改日期分支的目标日挂在 pendingMoveDay 上，落库仍交给 commitPendingMove（时序不变）。
-    /// 两个分支互斥：时段面板收起时 pendingMoveDay 必为 nil，commitPendingMove 直接返回。
+    /// 面板完全收起后的善后：改时段分支只需清掉临时编辑目标；改日期分支的目标日
+    /// 挂在 pendingMoveDay 上，落库仍交给 commitPendingMove（时序不变）。
+    /// 用呈现时记下的 presentedRoute 区分分支：时段面板收起时绝不去碰 pendingMoveDay，
+    /// 即便有历史残留也不会借这一次收起静默落库（审查 P2-2 的显式互斥）。
     private func handleRowSheetDismiss() {
+        let route = presentedRoute
+        presentedRoute = nil
         blockTarget = nil
+        guard route == .date else { return }   // 时段分支：不触发 commitPendingMove
         commitPendingMove()
     }
 
