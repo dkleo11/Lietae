@@ -374,6 +374,9 @@ struct TodoEditor: View {
     @State private var hasRepeatEnd = false
     @State private var repeatEndDate = Calendar.current.date(byAdding: .month, value: 1, to: Date()) ?? Date()
     @FocusState private var titleFocused: Bool
+    /// 保存进行中标志：第一次点「保存」立刻置 true 并禁用按钮，
+    /// 异步收键盘窗口内的重复点击直接丢弃，保证同一个编辑器会话最多只创建/更新一条待办
+    @State private var saving = false
 
     private let repeatUnits = [("hour", "小时"), ("day", "天"), ("week", "周"), ("month", "月"), ("year", "年")]
 
@@ -508,7 +511,8 @@ struct TodoEditor: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("保存") { save() }
                         .fontWeight(.semibold)
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        // 空文本或保存进行中都不允许再触发
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
                 }
             }
             // 新建时自动聚焦标题；编辑时不要一进来就弹键盘
@@ -562,11 +566,18 @@ struct TodoEditor: View {
     }
 
     private func save() {
+        // 连点守卫：点击立即置位并在按钮上禁用，异步收键盘窗口内的第二次点击一律丢弃，
+        // 保证同一编辑器会话只创建/更新一条待办（否则连点会双插）
+        guard !saving else { return }
+        saving = true
         // 中文输入法：先收起焦点提交组合文字再读值
         titleFocused = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return }
+            guard !text.isEmpty else {
+                saving = false   // 兜底解锁：正常路径按钮已按空文本禁用，走不到这里
+                return
+            }
             let n = max(1, repeatEvery)
             let rule = hasRepeat ? "\(repeatUnit):\(n)" : nil
             // 循环结束日：只在「循环开启 + 结束日期开关打开」时写入（只选日期 → 当天 0 点）；
