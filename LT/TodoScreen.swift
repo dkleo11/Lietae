@@ -29,6 +29,16 @@ struct TodoScreen: View {
             // 未来日期（明天及以后）仍不挤列表
             return LTData.startOfDay(due) <= LTData.startOfDay(now)
         }
+        // 按有效截止时刻升序、无日期的排最后：
+        // 不再沿用 @FetchRequest 的「isDone 升序」——循环待办撤销后 isDone 会残留 true 到下一轮为止，
+        // 按它排会把这条沉到列表最底部，看着像丢了（审查 P2-1）。
+        // 撤销了最后一轮的那条 displayDue 退回被撤掉的那一轮（过期日），因此排在最前，符合「还没做」。
+        .sorted { a, b in
+            let da = a.displayDue ?? .distantFuture
+            let db = b.displayDue ?? .distantFuture
+            if da != db { return da < db }
+            return (a.createdAt ?? .distantPast) > (b.createdAt ?? .distantPast)
+        }
     }
 
     /// 已完成区：一次性待办看 isDone，循环待办看「本轮是否勾过」——
@@ -240,7 +250,8 @@ struct TodoRow: View {
     var onToggle: (() -> Void)? = nil
 
     private var dueText: (String, Color)? {
-        guard let due = todo.effectiveDue else { return nil }
+        // displayDue：撤销了「循环最后一轮」时退回被撤掉的那一轮，其余与 effectiveDue 相同
+        guard let due = todo.displayDue else { return nil }
         let today = LTData.startOfDay(Date())
         let day = LTData.startOfDay(due)
         // 带具体时间的截止，角标里一并显示时刻（如「今天 14:30」）
@@ -256,7 +267,10 @@ struct TodoRow: View {
 
     /// 截止日里的具体时刻（如 14:30）：时间线当日卡里（不显示日期角标时）单独显示
     private var timeBadge: String? {
-        guard let due = todo.effectiveDue, due != LTData.startOfDay(due) else { return nil }
+        // 撤销了最后一轮：没有「下一次」可显示，日卡里也不再画时刻
+        //（否则会把上一轮的钟点当成今天的时刻画出来）
+        guard !todo.isSkipAfterEnd else { return nil }
+        guard let due = todo.displayDue, due != LTData.startOfDay(due) else { return nil }
         return Fmt.clock(due)
     }
 
@@ -308,7 +322,10 @@ struct TodoRow: View {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.tint)
                 }
-                if let (text, color) = dueText, !todo.isDone, showsDue {
+                // 循环待办撤销本轮时 isDone = true 只是「跳过这一轮」的标记，不是完成：
+                // 仍要显示下一次的日期/时刻（需求 4）；一次性待办保持「已完成就不显示日期」。
+                if let (text, color) = dueText, showsDue,
+                   (!todo.isDone || todo.repeatRule != nil) {
                     Text(text)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(color)

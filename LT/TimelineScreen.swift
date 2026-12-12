@@ -84,7 +84,9 @@ struct TimelineScreen: View {
             if today {
                 // 今天：本轮已勾的保留完成态算进度；已越过循环结束日的不再出现
                 if t.doneThisRound { return true }
-                if t.isRepeatEnded { return false }
+                // 例外：撤销了最后一轮（isSkipAfterEnd）——没有下一轮可画，但这一轮仍没补勾；
+                // 不保留就会从三区、今日卡一起消失且再也勾不回来（审查 P1-3）
+                if t.isRepeatEnded { return t.isSkipAfterEnd }
                 guard let next = t.nextDueDate else { return false }
                 return next <= dayEnd
             }
@@ -107,6 +109,10 @@ struct TimelineScreen: View {
     /// 有效截止（是否带时刻, 时刻）：一次性看 dueDate；循环看当天那一轮，没有则看本轮 nextDueDate
     private func effectiveDue(_ t: TodoItem, day: Date) -> (Bool, Date) {
         if t.repeatRule != nil {
+            // 撤销了最后一轮：没有「下一轮」可画；今日卡只保留这条待补勾，不显示时刻
+            if t.isSkipAfterEnd, isToday(day) {
+                return (false, t.createdAt ?? .distantPast)
+            }
             // 本轮被撤销过：今天卡里该画的是「下一轮」的时刻，
             // 不能退回 repeatOccurrence 算出的、刚被撤销的那一轮（会显示成过去时间）
             if t.skippedThisRound, isToday(day), let next = t.nextDueDate {
