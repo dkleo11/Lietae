@@ -29,23 +29,49 @@ struct TodoScreen: View {
             // 未来日期（明天及以后）仍不挤列表
             return LTData.startOfDay(due) <= LTData.startOfDay(now)
         }
+        // 按有效截止时刻升序、无日期的排最后：
+        // 不再沿用 @FetchRequest 的「isDone 升序」——循环待办撤销后 isDone 会残留 true 到下一轮为止，
+        // 按它排会把这条沉到列表最底部，看着像丢了（审查 P2-1）。
+        // 撤销了最后一轮的那条 displayDue 退回被撤掉的那一轮（过期日），因此排在最前，符合「还没做」。
+        .sorted { a, b in
+            let da = a.displayDue ?? .distantFuture
+            let db = b.displayDue ?? .distantFuture
+            if da != db { return da < db }
+            return (a.createdAt ?? .distantPast) > (b.createdAt ?? .distantPast)
+        }
     }
 
     /// 已完成区：一次性待办看 isDone，循环待办看「本轮是否勾过」——
-    /// 循环待办的 isDone 恒为 false，只看 isDone 的话勾完就从列表里彻底消失，像数据丢了
+    /// 循环待办的 isDone 还兼作「本轮已撤销」标记（见 skippedThisRound），
+    /// 直接 `isDone ||` 会把刚撤销掉的那一轮又列回已完成，所以必须按 repeatRule 分支。
     private var done: [TodoItem] {
-        todos.filter { $0.isDone || $0.doneThisRound }
+        todos.filter { $0.repeatRule != nil ? $0.doneThisRound : $0.isDone }
     }
 
-    /// 将来的固定时间事项：一次性、未完成、截止日在今天之后（按整日比较），按截止时刻升序
+    /// 将来区：一次性待办 = 未完成且截止日在今天之后（按整日比较）；
+    /// 循环待办 = 「下一轮」还没到的那条（含刚撤销本轮后推到下一轮的），
+    /// 这样未来日期的待办（以及循环的下一次）在待办页始终看得见，而不是等它到期才突然出现。
+    /// 与 active 互斥：active 只收 nextDue <= 现在 的循环待办与今天/逾期的一次性待办。
     private var upcoming: [TodoItem] {
         let today = LTData.startOfDay(now)
         return todos
             .filter { t in
-                guard t.repeatRule == nil, !t.isDone, let due = t.dueDate else { return false }
-                return LTData.startOfDay(due) > today
+                guard !t.isDone || t.repeatRule != nil else { return false }
+                if t.repeatRule == nil {
+                    guard let due = t.dueDate else { return false }
+                    return LTData.startOfDay(due) > today
+                }
+                // 循环待办：已结束 / 本轮已勾的不进（撤销态 doneThisRound 为 false，照常进「将来」）
+                guard !t.isRepeatEnded, !t.doneThisRound else { return false }
+                guard let next = t.nextDueDate else { return false }
+                return next > now
             }
-            .sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
+            .sorted { a, b in
+                let ea = a.effectiveDue ?? .distantFuture
+                let eb = b.effectiveDue ?? .distantFuture
+                if ea != eb { return ea < eb }
+                return (a.createdAt ?? .distantPast) < (b.createdAt ?? .distantPast)
+            }
     }
 
     var body: some View {
@@ -224,7 +250,8 @@ struct TodoRow: View {
     var onToggle: (() -> Void)? = nil
 
     private var dueText: (String, Color)? {
-        guard let due = todo.effectiveDue else { return nil }
+        // displayDue：撤销了「循环最后一轮」时退回被撤掉的那一轮，其余与 effectiveDue 相同
+        guard let due = todo.displayDue else { return nil }
         let today = LTData.startOfDay(Date())
         let day = LTData.startOfDay(due)
         // 带具体时间的截止，角标里一并显示时刻（如「今天 14:30」）
@@ -240,13 +267,19 @@ struct TodoRow: View {
 
     /// 截止日里的具体时刻（如 14:30）：时间线当日卡里（不显示日期角标时）单独显示
     private var timeBadge: String? {
-        guard let due = todo.effectiveDue, due != LTData.startOfDay(due) else { return nil }
+        // 撤销了最后一轮：没有「下一次」可显示，日卡里也不再画时刻
+        //（否则会把上一轮的钟点当成今天的时刻画出来）
+        guard !todo.isSkipAfterEnd else { return nil }
+        guard let due = todo.displayDue, due != LTData.startOfDay(due) else { return nil }
         return Fmt.clock(due)
     }
 
     /// 行显示用的完成态：日卡传入 doneOverride（未来/历史日按当天算）则用它；
-    /// 否则一次性看 isDone，循环看本轮是否勾过
-    private var doneNow: Bool { doneOverride ?? (todo.isDone || todo.doneThisRound) }
+    /// 否则一次性看 isDone，循环看本轮是否勾过——循环待办的 isDone 是「本轮已撤销」
+    /// 标记而不是完成态（见 skippedThisRound），直接读会把撤销的那一轮画成勾上。
+    private var doneNow: Bool {
+        doneOverride ?? (todo.repeatRule != nil ? todo.doneThisRound : todo.isDone)
+    }
 
     /// 完成圆圈（含勾选动画叠加层）：只画视觉，命中区由调用方决定
     private func completionCircle(done: Bool) -> some View {
@@ -289,7 +322,10 @@ struct TodoRow: View {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.tint)
                 }
-                if let (text, color) = dueText, !todo.isDone, showsDue {
+                // 循环待办撤销本轮时 isDone = true 只是「跳过这一轮」的标记，不是完成：
+                // 仍要显示下一次的日期/时刻（需求 4）；一次性待办保持「已完成就不显示日期」。
+                if let (text, color) = dueText, showsDue,
+                   (!todo.isDone || todo.repeatRule != nil) {
                     Text(text)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(color)

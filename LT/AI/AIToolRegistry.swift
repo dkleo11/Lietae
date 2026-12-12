@@ -435,6 +435,11 @@ enum AIToolRegistry {
             let occurs = todo.repeatOccurrence(on: day) != nil
             let dueToday = todo.dueDate.map { LTData.isSameDay($0, day) } ?? false
             guard occurs || dueToday else { return nil }
+            // 撤销本轮、且「下一次」不在今天：今天不再是它的待办日，
+            // 别把被撤销的那一轮当成「今天没做完」列进今日摘要（撤销态 doneToday 恒为 false）；
+            // hour 规则下一次仍落在今天时照常列入（due 取 next）
+            if todo.skippedThisRound, LTData.isSameDay(day, Date()),
+               !LTData.isSameDay(todo.nextDueDate ?? day, day) { return nil }
             var dict = todoJSON(todo)
             dict["doneToday"] = todo.isDone(on: day)
             return dict
@@ -581,7 +586,12 @@ enum AIToolRegistry {
         switch filter {
         case "open":
             list = all.filter { todo in
-                if todo.repeatRule != nil { return !todo.doneThisRound && !todo.isRepeatEnded }
+                if todo.repeatRule != nil {
+                    // 与待办页同口径：撤销了最后一轮仍是一件没做的事（isSkipAfterEnd），
+                    // 与 todoJSON 的 done=false 对齐，别出现「既不在 open 也不在 done」
+                    if todo.isSkipAfterEnd { return true }
+                    return !todo.doneThisRound && !todo.isRepeatEnded
+                }
                 return !todo.isDone
             }.map(todoJSON)
         case "done":
@@ -1351,11 +1361,14 @@ enum AIToolRegistry {
     }
 
     private static func todoJSON(_ todo: TodoItem) -> [String: Any] {
-        [
+        // 循环待办的 isDone 兼作「本轮已撤销」标记，不是完成态；两个字段统一用完成口径，
+        // 避免同一条 JSON 出现 isDone=true 而 done=false（撤销态两者都应是 false，见 skippedThisRound）
+        let done = todo.repeatRule != nil ? todo.doneThisRound : todo.isDone
+        return [
             "id": todo.id?.uuidString ?? "",
             "title": todo.title,
-            "isDone": todo.isDone,
-            "done": todo.repeatRule != nil ? todo.doneThisRound : todo.isDone,
+            "isDone": done,
+            "done": done,
             "due": todo.effectiveDue.map(momentString) ?? "",
             "repeat": todo.repeatText ?? "",
         ]
