@@ -37,6 +37,10 @@ struct TimelineScreen: View {
     @State private var editorTarget: EditorTarget?
     /// 长按日卡里的待办 → 编辑（非 nil 时弹待办编辑器）
     @State private var editingTodo: TodoItem?
+    /// 计划卡右上角「+」：非 nil 时弹「新增计划」小面板（值里带目标日期与初始排序值）
+    @State private var addingPlanDay: DayAddTarget?
+    /// 待办卡右上角「+」：非 nil 时弹现成的 TodoEditor（默认截止日 = 目标日期）
+    @State private var addingTodoDay: DayAddTarget?
     /// 今日计划卡的「调整顺序」：未排时段条目的手动排序面板（与计划页共用 PlanOrderSheet）
     @State private var showOrderSheet = false
     @State private var orderItems: [PlanItem] = []
@@ -297,6 +301,13 @@ struct TimelineScreen: View {
             .sheet(item: $editingTodo) { todo in
                 TodoEditor(todo: todo)
             }
+            // 计划卡 / 待办卡右上角的「+」：在当前选中日上新增一条（与顶部工具栏的补录 + 互不相干）
+            .sheet(item: $addingPlanDay) { target in
+                PlanQuickAddSheet(day: target.day, sortOrder: target.planSortOrder)
+            }
+            .sheet(item: $addingTodoDay) { target in
+                TodoEditor(dueDate: target.day)
+            }
             // 今日计划卡「调整顺序」：复用计划页同一面板，拖完即写 sortOrder，两处顺序同步
             .sheet(isPresented: $showOrderSheet) {
                 PlanOrderSheet(items: orderItems)
@@ -326,41 +337,65 @@ struct TimelineScreen: View {
             }
     }
 
-    /// 计划要点卡：在时间线上直接看、直接勾，不用再切到「计划」页
-    @ViewBuilder
+    /// 计划要点卡：在时间线上直接看、直接勾，不用再切到「计划」页。
+    /// 空日期也保留标题行（右上角 + 是新增入口；整卡隐藏会让空日期完全没有添加入口）。
     private func dayPlanCard(_ d: Date) -> some View {
         let points = dayPlans(d)
-        if !points.isEmpty {
-            let done = points.filter { $0.isDone }.count
-            // 未排时段 ≥2 条才给排序入口：一条没有可调的顺序，已排时段的先后由时间轴决定。
-            // dayPlans 已按 sortOrder→text 排好，这里过滤后顺序不变，与计划页看到的一致。
-            let unscheduled = points.filter { !$0.isScheduled }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text(isToday(d) ? "今日计划" : "当日计划")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if unscheduled.count >= 2 {
-                        Button {
-                            orderItems = unscheduled
-                            showOrderSheet = true
-                        } label: {
-                            Text("调整顺序")
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                .foregroundStyle(Color.accentColor)
-                                .fixedSize()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("调整未排时段的顺序")
+        let done = points.filter { $0.isDone }.count
+        // 未排时段 ≥2 条才给排序入口：一条没有可调的顺序，已排时段的先后由时间轴决定。
+        // dayPlans 已按 sortOrder→text 排好，这里过滤后顺序不变，与计划页看到的一致。
+        let unscheduled = points.filter { !$0.isScheduled }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(isToday(d) ? "今日计划" : "当日计划")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if unscheduled.count >= 2 {
+                    Button {
+                        orderItems = unscheduled
+                        showOrderSheet = true
+                    } label: {
+                        Text("调整顺序")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                            .foregroundStyle(Color.accentColor)
+                            .fixedSize()
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("调整未排时段的顺序")
+                }
+                // 计数只在有数据时显示；空日期的 0/0 由下方空态提示表达
+                if !points.isEmpty {
                     Text("\(done)/\(points.count)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                // 新增计划要点：44pt 命中区，样式与标题行同系（secondary/footnote）
+                Button {
+                    addingPlanDay = DayAddTarget(
+                        day: LTData.startOfDay(d),
+                        // 追加到当天末尾：当天已有未排时段条目的最大 sortOrder + 1（没有则为 0）
+                        planSortOrder: (unscheduled.map { $0.sortOrder }.max() ?? -1) + 1
+                    )
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新增计划")
+            }
+            if points.isEmpty {
+                Text("暂无计划，点 + 添加")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
                 ForEach(points.prefix(6)) { p in
                     // 只读展示：长按菜单保留「标记完成」，不出现「安排时间」（时间线没有排时段面板）
                     PlanPointRow(item: p, showsHour: p.isScheduled, allowsSchedule: false, onSchedule: {})
@@ -371,37 +406,57 @@ struct TimelineScreen: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+        )
     }
 
     // MARK: - 当日待办卡
 
-    /// 当天截止的待办 + 完成进度（点行切换完成状态；非今天的日卡只读，长按可编辑）
-    @ViewBuilder
+    /// 当天截止的待办 + 完成进度（点行切换完成状态；非今天的日卡只读，长按可编辑）。
+    /// 空日期也保留标题行：右上角 + 用于在当前选中日新增一条待办。
     private func dayTodoCard(_ d: Date) -> some View {
         let todos = dayTodos(d)
-        if !todos.isEmpty {
-            let today = isToday(d)
-            let done = todos.filter { $0.isDone(on: d) }.count
-            let visible = Array(todos.prefix(8))
-            let remaining = todos.count - visible.count
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(today ? "今日待办" : "当日待办")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
+        let today = isToday(d)
+        let done = todos.filter { $0.isDone(on: d) }.count
+        let visible = Array(todos.prefix(8))
+        let remaining = todos.count - visible.count
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(today ? "今日待办" : "当日待办")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                // 计数只在有数据时显示；空日期的 0/0 由下方空态提示表达
+                if !todos.isEmpty {
                     Text("\(done)/\(todos.count)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                // 新增待办：44pt 命中区；默认截止日 = 当前选中日，保存后立刻出现在这张卡里
+                Button {
+                    addingTodoDay = DayAddTarget(day: LTData.startOfDay(d))
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新增待办")
+            }
+            if todos.isEmpty {
+                Text("暂无待办，点 + 添加")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
                 ForEach(visible) { todo in
                     TodoRow(todo: todo, showsDue: false, doneOverride: today ? nil : todo.isDone(on: d), onEdit: { editingTodo = todo })
                         .contentShape(Rectangle())
@@ -428,14 +483,14 @@ struct TimelineScreen: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+        )
     }
 
     // MARK: - iPad 双栏 / iPhone 单列
@@ -790,6 +845,97 @@ struct TimelineScreen: View {
             entries.append(.gap(start: cursor, end: tailEnd, open: isToday(d)))
         }
         return ascending ? entries : Array(entries.reversed())
+    }
+}
+
+// MARK: - 日卡「+」新增
+
+/// 日卡加号的目标：Date 本身不满足 Identifiable，包一层供 `.sheet(item:)` 使用
+private struct DayAddTarget: Identifiable {
+    let id = UUID()
+    /// 新增条目所属的日期（当天 0 点）
+    let day: Date
+    /// 新增计划要点时的初始 sortOrder（当天未排时段条目的最大值 + 1，没有则为 0）
+    var planSortOrder: Int32 = 0
+}
+
+/// 时间线日页「今日计划 / 当日计划」卡右上角 + 弹出的新增面板：
+/// 自包含的小 sheet（标题 + 一行文本 + 取消/保存），保存即写入当前选中日的一条计划要点。
+private struct PlanQuickAddSheet: View {
+    @Environment(\.managedObjectContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    /// 要新增到哪一天（已在父视图归一到 0 点）
+    let day: Date
+    /// 预计算好的初始排序值：追加到当天未排时段条目的末尾
+    let sortOrder: Int32
+
+    @State private var text = ""
+    @FocusState private var focused: Bool
+    /// 保存进行中标志：第一次点「保存」立刻置 true，异步窗口内的重复点击直接丢弃，
+    /// 保证同一个 sheet 会话最多只插入一条计划
+    @State private var saving = false
+
+    private var trimmed: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("要做什么…", text: $text)
+                        .focused($focused)
+                } footer: {
+                    Text("保存后出现在这一天的时间线计划卡里，可在「计划」页安排具体时段。")
+                }
+            }
+            .navigationTitle("新增计划")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") { save() }
+                        .fontWeight(.semibold)
+                        // 空文本或保存进行中都不允许再触发
+                        .disabled(trimmed.isEmpty || saving)
+                }
+            }
+            // 新建即聚焦：少点一次
+            .onAppear { focused = true }
+        }
+        // 单行输入不需要全屏；medium 半屏即可（键盘弹出时系统会整体上移）
+        .presentationDetents([.medium])
+    }
+
+    private func save() {
+        // 连点守卫：点击立即置位并在按钮上禁用，之后的重复调用一律忽略
+        guard !saving else { return }
+        saving = true
+        // 中文输入法：先收起焦点提交组合文字，再读值（与 TodoEditor 同款处理）
+        focused = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else {
+                // 兜底：文本为空则解锁，让用户补字后再点（正常路径按钮已禁用，走不到这里）
+                saving = false
+                return
+            }
+            let p = PlanItem(context: context)
+            p.date = LTData.startOfDay(day)
+            p.text = s
+            p.isDone = false
+            // 未排时段口径：hour / startMinute / endMinute 全为 -1（与计划页新增一致）
+            p.hour = -1
+            p.startMinute = -1
+            p.endMinute = -1
+            p.sortOrder = sortOrder
+            LTData.save(context)
+            Haptics.success()
+            // 关闭 sheet，本会话不再接受保存；视图销毁后 saving 随之释放
+            dismiss()
+        }
     }
 }
 

@@ -377,8 +377,9 @@ struct TodoEditor: View {
 
     private let repeatUnits = [("hour", "小时"), ("day", "天"), ("week", "周"), ("month", "月"), ("year", "年")]
 
-    /// 编辑模式：把已有待办的字段拆回编辑器的开关态
-    init(todo: TodoItem? = nil) {
+    /// 编辑模式：把已有待办的字段拆回编辑器的开关态。
+    /// dueDate：新建时的默认截止日（时间线日卡右上角 + 用它落在当前选中日）；编辑已有待办时忽略。
+    init(todo: TodoItem? = nil, dueDate: Date? = nil) {
         self.todo = todo
         _title = State(initialValue: todo?.title ?? "")
         if let due = todo?.dueDate {
@@ -386,6 +387,20 @@ struct TodoEditor: View {
             _dueDate = State(initialValue: due)
             _dueTime = State(initialValue: due)
             _hasTime = State(initialValue: due != LTData.startOfDay(due))
+        } else if let dueDate {
+            // 新建且指定默认日期：只预选「指定日期」（当天 0 点口径），时刻仍默认不指定
+            _hasDate = State(initialValue: true)
+            _dueDate = State(initialValue: dueDate)
+            // 时刻分量取「当前时刻」，避免用户后来打开「指定时间」时看到退化的 00:00；
+            // 与 composedDue 的合成口径一致（当天 0 点 + dueTime 的时/分）
+            let day = LTData.startOfDay(dueDate)
+            let nowHM = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            _dueTime = State(initialValue: Calendar.current.date(
+                bySettingHour: nowHM.hour ?? 0,
+                minute: nowHM.minute ?? 0,
+                second: 0,
+                of: day
+            ) ?? day)
         }
         if let rule = todo?.repeatRule {
             let parts = rule.split(separator: ":", maxSplits: 1)
