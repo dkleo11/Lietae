@@ -37,6 +37,9 @@ struct PlanDayView: View {
     private let liveTicker = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     /// 非 TimeEvent 的原地修改（如计划要点勾选、拖动改时间）也要重绘本页的聚合视图
     @State private var rowRefresh = 0
+    /// 计划完成后行内只重绘 PlanPointRow（@ObservedObject），顶部「计划 x/y」是在本视图算的，
+    /// 必须让本视图真的失效才会重数。行内通过 onDoneChange 回调把它 +1。
+    @State private var planDoneTick = 0
     /// 未排时段条目的手动排序面板
     @State private var showOrderSheet = false
 
@@ -86,7 +89,12 @@ struct PlanDayView: View {
 
     // MARK: - 顶部摘要
 
-    private var planDone: Int { items.reduce(0) { $0 + ($1.isDone ? 1 : 0) } }
+    private var planDone: Int {
+        // 先引用刷新令牌再重数：勾选/取消在行内完成，只有建立这条依赖，
+        // 顶部摘要的「计划 x/y」才会在回调触发时立即重算
+        let _ = planDoneTick
+        return items.reduce(0) { $0 + ($1.isDone ? 1 : 0) }
+    }
 
     /// 记录覆盖比例：今天按「从零点到现在」算，往日按整天算
     private var coverage: Double {
@@ -321,7 +329,12 @@ struct PlanDayView: View {
     private var unscheduledRows: some View {
         if !unscheduledItems.isEmpty {
             ForEach(unscheduledItems) { item in
-                PlanPointRow(item: item, showsHour: false) {
+                PlanPointRow(
+                    item: item,
+                    showsHour: false,
+                    // 勾选后 +1：顶部摘要「计划 x/y」是父视图算的，行内重绘不会让它失效
+                    onDoneChange: { planDoneTick &+= 1 }
+                ) {
                     planEditorTarget = PlanEditorTarget(
                         date: date,
                         existing: item,
@@ -1180,6 +1193,11 @@ struct PlanPointRow: View {
     var showsHour: Bool = false
     /// 时间线里只读展示时传 false：长按菜单不出现「安排时间」（那里没有排时段的面板）
     var allowsSchedule: Bool = true
+    /// 勾选/取消完成后的回调。放在 `onSchedule` 之前：日页仍用尾随闭包传 `onSchedule`，
+    /// 若把它排在最后，尾随闭包会误绑到这个可选回调上。
+    /// 为什么需要它：行内用 @ObservedObject 只重绘本行，父视图里算的「已完成/总数」
+    /// （时间线计划卡、日页顶部「计划 x/y」）不会因此失效——必须由父视图自己 +1 刷新令牌。
+    var onDoneChange: () -> Void = {}
     let onSchedule: () -> Void
 
     /// 「修改日期」面板：点菜单时先按当前日期初始化选中值
@@ -1196,6 +1214,7 @@ struct PlanPointRow: View {
                     guard item.managedObjectContext != nil else { return }
                     item.isDone.toggle()
                     LTData.save(context)
+                    onDoneChange()   // 通知父视图：卡头/摘要栏的完成计数要跟着重算
                     Haptics.light()
                 }
             Text(item.text)
@@ -1222,6 +1241,7 @@ struct PlanPointRow: View {
             guard item.managedObjectContext != nil else { return }
             item.isDone.toggle()
             LTData.save(context)
+            onDoneChange()   // 行内点击同样要刷新父视图的完成计数
             Haptics.light()
         }
         .contextMenu {
@@ -1248,6 +1268,7 @@ struct PlanPointRow: View {
                 guard item.managedObjectContext != nil else { return }
                 item.isDone.toggle()
                 LTData.save(context)
+                onDoneChange()   // 菜单勾选与点行同一口径：父视图计数要刷新
             } label: {
                 Label(item.isDone ? "标记未完成" : "标记完成", systemImage: "circle")
             }
