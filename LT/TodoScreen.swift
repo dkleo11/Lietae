@@ -41,10 +41,14 @@ struct TodoScreen: View {
         }
     }
 
-    /// 已完成区：只列一次性待办。循环待办完成后不再进这里——下一轮交给「将来」区预告
-    ///（见 upcoming），到期后自动回「待办」区再勾、继续顺延，三区互不重复。
+    /// 已完成区：一次性待办按 isDone；循环待办只有「已结束且最后一轮已完成」才进这里——
+    /// 这类条目没有「下一轮」可去，不收进来就会在待办/将来/已完成三区全无（审查 P2-2）。
+    /// 未结束的循环待办完成后仍只进「将来」预告下一次（见 upcoming），到期自动回「待办」区，三区互不重复。
     private var done: [TodoItem] {
-        todos.filter { $0.repeatRule == nil && $0.isDone }
+        todos.filter { t in
+            if t.repeatRule == nil { return t.isDone }
+            return t.isRepeatEnded && t.doneThisRound
+        }
     }
 
     /// 将来区：一次性待办 = 未完成且截止日在今天之后（按整日比较）；
@@ -115,20 +119,7 @@ struct TodoScreen: View {
                 if !upcoming.isEmpty {
                     Section {
                         ForEach(upcoming) { todo in
-                            // 循环待办在「将来」只预告下一次：不传 onToggle、完成态按 false 画空心圆，
-                            // 单击行不改完成态（未到期就勾会把下一轮再往后推）；右滑/长按编辑保留。
-                            // 一次性待办保持原行为：可点圆圈切换。
-                            let isRepeat = todo.repeatRule != nil
-                            let toggleAction: (() -> Void)? = isRepeat ? nil : { toggle(todo) }
-                            TodoRow(todo: todo,
-                                    doneOverride: isRepeat ? false : nil,
-                                    onEdit: { editing = todo },
-                                    onToggle: toggleAction)
-                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                    Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
-                                        .tint(.blue)
-                                }
-                                .contextMenu { editMenu(todo) }
+                            upcomingRow(todo)
                         }
                         .onDelete { indexSet in
                             delete(at: indexSet, in: upcoming)
@@ -210,6 +201,34 @@ struct TodoScreen: View {
         Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
     }
 
+    /// 「将来」区一行：循环待办只预告下一次，不传 onToggle（圆圈保持空心、整行不点勾）；
+    /// 刚完成 / 刚撤销本轮（doneThisRound || skippedThisRound）的行额外给「撤销本轮完成」菜单，
+    /// 误勾后不用等到期就能撤回（审查 P2-4）。撤销走与待办区 toggle 同一条动画/写回路径，
+    /// 只是入口换成菜单——圆圈依旧不可点，避免提前勾掉下一轮。一次性行保持可勾 + 外层长按编辑。
+    @ViewBuilder
+    private func upcomingRow(_ todo: TodoItem) -> some View {
+        let isRepeat = todo.repeatRule != nil
+        let toggleAction: (() -> Void)? = isRepeat ? nil : { toggle(todo) }
+        let undoAction: (() -> Void)? = isRepeat && (todo.doneThisRound || todo.skippedThisRound)
+            ? { toggle(todo) } : nil
+        let row = TodoRow(todo: todo,
+                          animating: animatingID == todo.id,
+                          doneOverride: isRepeat ? false : nil,
+                          onEdit: { editing = todo },
+                          onToggle: toggleAction,
+                          onUndo: undoAction)
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                Button { editing = todo } label: { Label("编辑", systemImage: "pencil") }
+                    .tint(.blue)
+            }
+        if undoAction != nil {
+            // 撤销菜单由 TodoRow 行内提供（撤销 + 编辑），这里不再叠外层 contextMenu
+            row
+        } else {
+            row.contextMenu { editMenu(todo) }
+        }
+    }
+
     private func toggle(_ todo: TodoItem) {
         Haptics.success()
         // 先播完成动画（圆点填充 + 划线 + 轻弹），再写状态让行淡出
@@ -260,6 +279,10 @@ struct TodoRow: View {
     var onEdit: (() -> Void)? = nil
     /// 圆圈点击回调（非 nil 时只有圆圈切换完成态；行本身不再整行点勾）
     var onToggle: (() -> Void)? = nil
+    /// 「撤销本轮完成」回调：只在传入时给行挂长按菜单项（原因为「将来」区循环行圆圈不可点，
+    /// 误勾后需要撤回本轮，审查 P2-4）。菜单里同时带「编辑」（onEdit 非 nil 时），
+    /// 因为行内 contextMenu 会盖住调用方外层那个，二者不叠加。
+    var onUndo: (() -> Void)? = nil
 
     private var dueText: (String, Color)? {
         // displayDue：撤销了「循环最后一轮」时退回被撤掉的那一轮，其余与 effectiveDue 相同
@@ -308,7 +331,15 @@ struct TodoRow: View {
 
     var body: some View {
         let done = doneNow || animating
-        HStack(spacing: 10) {
+        row(done: done)
+    }
+
+    /// 行内容 + 可选的「撤销本轮完成」长按菜单：只有调用方传入 onUndo 时才挂 contextMenu
+    ///（不传时保持旧行为，菜单仍由调用方外层挂，两个 contextMenu 不叠加）。
+    /// 菜单里补「编辑」一项，因为行内 contextMenu 会盖住外层那个，否则这两行会丢编辑入口。
+    @ViewBuilder
+    private func row(done: Bool) -> some View {
+        let content = HStack(spacing: 10) {
             if let onToggle {
                 // 命中区放大到 38×38 但圆圈视觉不变；不传 onToggle 时（时间线日卡）保持整行点勾
                 completionCircle(done: done)
@@ -362,6 +393,18 @@ struct TodoRow: View {
                 .fill(animating ? Color.accentColor.opacity(0.12) : Color.clear)
         )
         .contentShape(Rectangle())
+        if let onUndo {
+            content.contextMenu {
+                Button(action: onUndo) {
+                    Label("撤销本轮完成", systemImage: "arrow.uturn.backward")
+                }
+                if let onEdit {
+                    Button(action: onEdit) { Label("编辑", systemImage: "pencil") }
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 
