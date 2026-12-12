@@ -1202,10 +1202,27 @@ struct PlanPointRow: View {
 
     /// 「修改日期」面板：点菜单时先按当前日期初始化选中值
     @State private var moveDate = Date()
-    @State private var showDateSheet = false
+    /// 行内面板路由：同一个 View 上挂两个 `.sheet` 会被 SwiftUI 吞掉（只认第一个），
+    /// 所以「修改日期」与「修改时段」合并成一个 `.sheet(item:)`，按这个枚举分发。
+    @State private var rowSheet: PlanRowSheet?
+    /// 「修改时段」面板的编辑目标：在菜单动作里算好（含默认起点），下一帧再弹面板
+    @State private var blockTarget: PlanEditorTarget?
     /// 保存时先只挂起目标日、收起面板；真正落库放到 onDismiss，
     /// 保证 sheet 关完、承载它的行才因改日期离开本页
     @State private var pendingMoveDay: Date?
+
+    /// 行内面板类型：只做路由，具体内容由 `.sheet(item:)` 分发
+    private enum PlanRowSheet: Identifiable {
+        case date
+        case block
+
+        var id: String {
+            switch self {
+            case .date: return "date"
+            case .block: return "block"
+            }
+        }
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1221,7 +1238,9 @@ struct PlanPointRow: View {
                 .strikethrough(item.isDone, color: .secondary)
                 .foregroundStyle(item.isDone ? .secondary : .primary)
             Spacer(minLength: 4)
-            if showsHour {
+            // showsHour 是「这个上下文要显示时刻」的开关；再用 item.isScheduled 兜底：
+            // 行内改完时段后本条立即有徽标，不必等父视图（时间线卡）自己重算 showsHour
+            if showsHour || item.isScheduled {
                 Button(action: onSchedule) {
                     Text(item.isScheduled
                          ? Fmt.minuteRange(item.startMinuteResolved, item.endMinuteResolved)
@@ -1245,14 +1264,33 @@ struct PlanPointRow: View {
             Haptics.light()
         }
         .contextMenu {
-            // 日页与时间线页共用这一行：两处都能改日期
+            // 日页与时间线页共用这一行：两处都能改时段、改日期。
+            // 「修改时段…」放在最前，且不受 allowsSchedule 影响：时间线卡只是隐藏旧的
+            // 「安排时间」入口（那里没有排时段的面板），不该屏蔽这个新入口
+            Button {
+                // 与「修改日期」同一套延迟机制：菜单动作里先算好编辑目标（含默认起点），
+                // 收起动画结束后的下一帧再置位弹面板，避免 sheet 被 contextMenu 收起吞掉。
+                // 只跳一个主线程 runloop（不再用固定 250ms）：置位随下一帧提交，
+                // 既避开菜单收起的同一事务，又不给行被回收留出可静默丢失置位的窗口
+                blockTarget = PlanEditorTarget(
+                    date: item.date ?? LTData.startOfDay(Date()),
+                    existing: item,
+                    // 已排：从原开始时刻起改；未排：默认当前整点开始，时长沿用编辑器的 60 分钟
+                    defaultStart: item.isScheduled ? item.startMinuteResolved : currentHourMinute
+                )
+                DispatchQueue.main.async {
+                    rowSheet = .block
+                }
+            } label: {
+                Label("修改时段…", systemImage: "calendar.badge.clock")
+            }
             Button {
                 // 上下文菜单收起后再弹面板：菜单动作里同步弹 sheet 会被收起动画吞掉。
                 // 只跳一个主线程 runloop（不再用固定 250ms）：置位随下一帧提交，
                 // 既避开菜单收起的同一事务，又不给行被回收留出可静默丢失置位的窗口
                 moveDate = LTData.startOfDay(item.date ?? Date())
                 DispatchQueue.main.async {
-                    showDateSheet = true
+                    rowSheet = .date
                 }
             } label: {
                 Label("修改日期", systemImage: "calendar")
@@ -1273,32 +1311,58 @@ struct PlanPointRow: View {
                 Label(item.isDone ? "标记未完成" : "标记完成", systemImage: "circle")
             }
         }
-        .sheet(isPresented: $showDateSheet, onDismiss: commitPendingMove) {
-            NavigationStack {
-                Form {
-                    Section {
-                        DatePicker("日期", selection: $moveDate, displayedComponents: .date)
-                    } footer: {
-                        if item.isScheduled {
-                            Text("已排时段会原样保留（\(Fmt.minuteRange(item.startMinuteResolved, item.endMinuteResolved))），只改它属于哪一天。")
-                        } else {
-                            Text("计划会移到所选日期，仍留在未安排时段的列表里。")
+        // 一个视图只挂这一个 `.sheet`：改日期 / 改时段都从这里分发（挂两个会被 SwiftUI 吞掉）。
+        // onDismiss 只在面板真的收起后触发：改日期分支的落库仍放在这里，时序与原来一致
+        .sheet(item: $rowSheet, onDismiss: handleRowSheetDismiss) { sheet in
+            switch sheet {
+            case .date:
+                NavigationStack {
+                    Form {
+                        Section {
+                            DatePicker("日期", selection: $moveDate, displayedComponents: .date)
+                        } footer: {
+                            if item.isScheduled {
+                                Text("已排时段会原样保留（\(Fmt.minuteRange(item.startMinuteResolved, item.endMinuteResolved))），只改它属于哪一天。")
+                            } else {
+                                Text("计划会移到所选日期，仍留在未安排时段的列表里。")
+                            }
+                        }
+                    }
+                    .navigationTitle("修改日期")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("取消") { rowSheet = nil }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("保存") { moveToDate() }
+                                .fontWeight(.semibold)
                         }
                     }
                 }
-                .navigationTitle("修改日期")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("取消") { showDateSheet = false }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("保存") { moveToDate() }
-                            .fontWeight(.semibold)
-                    }
+            case .block:
+                // 编辑目标在菜单动作里已算好，理论上非 nil；这里用 if let 兜底，
+                // 避免极端时序下强制解包崩溃（空视图只让面板不出现，不丢数据）
+                if let target = blockTarget {
+                    PlanBlockEditor(target: target)
                 }
             }
         }
+    }
+
+    /// 未排条目改时段的默认起点：当前整点（分钟数）。时长由 PlanBlockEditor 的
+    /// 现有默认给（开始 + 60 分钟），这里不重复算
+    private var currentHourMinute: Int {
+        let comps = LTData.iso.dateComponents([.hour], from: Date())
+        return (comps.hour ?? 0) * 60
+    }
+
+    /// 面板完全收起后的善后：改时段分支只需清掉临时编辑目标；
+    /// 改日期分支的目标日挂在 pendingMoveDay 上，落库仍交给 commitPendingMove（时序不变）。
+    /// 两个分支互斥：时段面板收起时 pendingMoveDay 必为 nil，commitPendingMove 直接返回。
+    private func handleRowSheetDismiss() {
+        blockTarget = nil
+        commitPendingMove()
     }
 
     /// 只改 date：hour / startMinute / endMinute（时段）与完成态一律不动，
@@ -1309,16 +1373,16 @@ struct PlanPointRow: View {
     private func moveToDate() {
         // 云同步 / 清空可能已删掉这条：脱离 context 后写入会被静默丢弃
         guard item.managedObjectContext != nil else {
-            showDateSheet = false
+            rowSheet = nil
             return
         }
         let newDay = LTData.startOfDay(moveDate)
         if let current = item.date, LTData.isSameDay(current, newDay) {
-            showDateSheet = false
+            rowSheet = nil
             return
         }
         pendingMoveDay = newDay
-        showDateSheet = false
+        rowSheet = nil
     }
 
     /// 面板完全收起后才落库：此时行还在，写完 date 行才消失，不会再出现
