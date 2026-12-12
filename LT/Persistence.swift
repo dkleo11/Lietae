@@ -190,6 +190,17 @@ extension PlanItem {
         hour = -1
     }
 
+    /// 改日期时用的排序值：目标日期已有同序号的未排时段条目时排到当天末尾，
+    /// 没有撞号就保持原 sortOrder 不变（只换日期不该打乱原有顺序）。
+    /// 已排时段按时刻排序、sortOrder 不参与，原样返回。
+    func sortOrderAfterMoving(to day: Date, in context: NSManagedObjectContext) -> Int32 {
+        guard !isScheduled else { return sortOrder }
+        let siblings = LTData.fetchPlanItems(on: day, in: context)
+            .filter { !$0.isScheduled && $0.objectID != objectID }
+        guard siblings.contains(where: { $0.sortOrder == sortOrder }) else { return sortOrder }
+        return (siblings.map { $0.sortOrder }.max() ?? -1) + 1
+    }
+
     convenience init(context: NSManagedObjectContext) {
         let entity = NSEntityDescription.entity(forEntityName: "PlanItem", in: context)!
         self.init(entity: entity, insertInto: context)
