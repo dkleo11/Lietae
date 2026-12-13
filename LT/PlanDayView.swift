@@ -1205,8 +1205,6 @@ struct PlanPointRow: View {
     /// 行内面板路由：同一个 View 上挂两个 `.sheet` 会被 SwiftUI 吞掉（只认第一个），
     /// 所以「修改日期」与「修改时段」合并成一个 `.sheet(item:)`，按这个枚举分发。
     @State private var rowSheet: PlanRowSheet?
-    /// 「修改时段」面板的编辑目标：在菜单动作里算好（含默认起点），下一帧再弹面板
-    @State private var blockTarget: PlanEditorTarget?
     /// 本次呈现的是哪个分支的快照：`onDismiss` 触发时 `rowSheet` 已被系统置空，
     /// 只有靠这份快照才能区分「改日期」（onDismiss 里落库）与「改时段」（绝不落库）。
     @State private var presentedRoute: PlanRowSheet?
@@ -1214,10 +1212,13 @@ struct PlanPointRow: View {
     /// 保证 sheet 关完、承载它的行才因改日期离开本页
     @State private var pendingMoveDay: Date?
 
-    /// 行内面板类型：只做路由，具体内容由 `.sheet(item:)` 分发
+    /// 行内面板类型：只做路由，具体内容由 `.sheet(item:)` 分发。
+    /// 「修改时段」的编辑目标**随条目一起携带**——它只在这个 View 的生命周期里短暂存在，
+    /// 不能另存 `@State`：时间线卡片里这行会被重建/重算，独立状态可能属于另一个实例，
+    /// 求值时目标为 nil 就只剩一个没有内容的空 sheet。
     private enum PlanRowSheet: Identifiable {
         case date
-        case block
+        case block(PlanEditorTarget)
 
         var id: String {
             switch self {
@@ -1279,16 +1280,19 @@ struct PlanPointRow: View {
                 // 显式互斥（审查 P2-2）：两个分支共用一个 onDismiss，pendingMoveDay 是唯一的跨分支通道。
                 // 若改日期那次 onDismiss 因行被移除而未触发，残留的目标日会被本面板收起时静默落库。
                 // 这里先清掉它，把「时段分支不带改日期残留」从约定变成显式保证。
-                pendingMoveDay = nil
-                blockTarget = PlanEditorTarget(
+                //
+                // 编辑目标（含默认起点）与路由条目一起算好、一起塞进 `rowSheet`：
+                // 目标不再是独立状态，就没有「路由到了、目标却是 nil」的窗口
+                let target = PlanEditorTarget(
                     date: item.date ?? LTData.startOfDay(Date()),
                     existing: item,
                     // 已排：从原开始时刻起改；未排：默认当前整点开始，时长沿用编辑器的 60 分钟
                     defaultStart: item.isScheduled ? item.startMinuteResolved : currentHourMinute
                 )
+                pendingMoveDay = nil
                 DispatchQueue.main.async {
-                    presentedRoute = .block
-                    rowSheet = .block
+                    presentedRoute = .block(target)
+                    rowSheet = .block(target)
                 }
             } label: {
                 Label("修改时段…", systemImage: "calendar.badge.clock")
@@ -1350,12 +1354,10 @@ struct PlanPointRow: View {
                         }
                     }
                 }
-            case .block:
-                // 编辑目标在菜单动作里已算好，理论上非 nil；这里用 if let 兜底，
-                // 避免极端时序下强制解包崩溃（空视图只让面板不出现，不丢数据）
-                if let target = blockTarget {
-                    PlanBlockEditor(target: target)
-                }
+            case .block(let target):
+                // 编辑目标随条目一起来到这里，不需要额外的状态兜底：
+                // 面板内容与路由是同一份值，时间线卡里这行被重算时也拿得到目标
+                PlanBlockEditor(target: target)
             }
         }
     }
@@ -1367,15 +1369,14 @@ struct PlanPointRow: View {
         return (comps.hour ?? 0) * 60
     }
 
-    /// 面板完全收起后的善后：改时段分支只需清掉临时编辑目标；改日期分支的目标日
-    /// 挂在 pendingMoveDay 上，落库仍交给 commitPendingMove（时序不变）。
+    /// 面板完全收起后的善后：改时段分支没有需要清理的临时状态（编辑目标已随 sheet 条目一起释放）；
+    /// 改日期分支的目标日挂在 pendingMoveDay 上，落库仍交给 commitPendingMove（时序不变）。
     /// 用呈现时记下的 presentedRoute 区分分支：时段面板收起时绝不去碰 pendingMoveDay，
     /// 即便有历史残留也不会借这一次收起静默落库（审查 P2-2 的显式互斥）。
     private func handleRowSheetDismiss() {
         let route = presentedRoute
         presentedRoute = nil
-        blockTarget = nil
-        guard route == .date else { return }   // 时段分支：不触发 commitPendingMove
+        guard case .date? = route else { return }   // 时段分支：不触发 commitPendingMove
         commitPendingMove()
     }
 
