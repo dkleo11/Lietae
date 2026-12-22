@@ -366,7 +366,9 @@ struct MonthBoard: View {
                 anchor: month,
                 scope: "month-plan",
                 placeholder: "这个月想完成什么…",
-                minHeight: 76
+                // 外部整卡高度约为修前两倍：卡片固定 chrome 52pt（上 12 + 标题行 18 + 间距 10 + 下 12）
+                // + 文本框 204pt = 256pt = 2 × 修前 128pt（52 + 76）；只加高此卡，宽度不变。
+                minHeight: 204
             )
         }
     }
