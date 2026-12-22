@@ -398,7 +398,7 @@ struct YearMonthCard: View {
             }
         }
         .padding(9)
-        .frame(height: 96, alignment: .topLeading)
+        .frame(height: 192, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(isCurrent ? Color.accentColor.opacity(0.1) : Color(uiColor: .tertiarySystemFill).opacity(0.7))
