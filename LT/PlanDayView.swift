@@ -1295,6 +1295,51 @@ private struct TodoBlockCard: View {
     }
 }
 
+// MARK: - 计划编辑策略 / 删除（仅时间线 i 入口启用）
+
+// >>> PlanInfoActions
+/// 计划编辑保存时的时段策略：
+/// - 时间线 i 入口打开未排计划（preservesUnscheduled = true）且未打开「安排时段」时，
+///   仅改文字/日期也保持未排时段，绝不自动排时间；
+/// - 「修改时段…」等原有入口（preservesUnscheduled = false）与新建计划仍按原行为写入时段。
+enum PlanEditSchedulePolicy {
+    enum Action: Equatable {
+        case preserveUnscheduled
+        case set(startMinute: Int, endMinute: Int)
+    }
+
+    static func action(
+        existingIsScheduled: Bool?,
+        preservesUnscheduled: Bool,
+        scheduleEnabled: Bool,
+        startMinute: Int,
+        endMinute: Int
+    ) -> Action {
+        if existingIsScheduled == false, preservesUnscheduled, !scheduleEnabled {
+            return .preserveUnscheduled
+        }
+        return .set(startMinute: startMinute, endMinute: endMinute)
+    }
+}
+
+/// 删除整条计划对象（不是 clearSchedule 只移除时间安排），随后保存。
+/// remove/save 可注入以便独立测试验证删除的是整条对象且顺序正确。
+enum PlanDeleteAction {
+    @discardableResult
+    static func run(
+        _ item: PlanItem,
+        in context: NSManagedObjectContext,
+        remove: (PlanItem, NSManagedObjectContext) -> Void = { item, ctx in ctx.delete(item) },
+        save: (NSManagedObjectContext) -> Void = { ctx in LTData.save(ctx) }
+    ) -> Bool {
+        guard !item.isDeleted, item.managedObjectContext != nil else { return false }
+        remove(item, context)
+        save(context)
+        return true
+    }
+}
+// <<< PlanInfoActions
+
 // MARK: - 要点行
 
 struct PlanPointRow: View {
@@ -1305,6 +1350,8 @@ struct PlanPointRow: View {
     var showsHour: Bool = false
     /// 时间线里只读展示时传 false：长按菜单不出现「安排时间」（那里没有排时段的面板）
     var allowsSchedule: Bool = true
+    /// 仅时间线计划卡传 true：行尾显示 ⓘ 编辑按钮（复用计划编辑器，可确认删除）；其它页面保持原样
+    var allowsInfoEdit: Bool = false
     /// 勾选/取消完成后的回调。放在 `onSchedule` 之前：日页仍用尾随闭包传 `onSchedule`，
     /// 若把它排在最后，尾随闭包会误绑到这个可选回调上。
     /// 为什么需要它：行内用 @ObservedObject 只重绘本行，父视图里算的「已完成/总数」
@@ -1368,6 +1415,31 @@ struct PlanPointRow: View {
                         .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
                 }
                 .buttonStyle(.plain)
+            }
+            if allowsInfoEdit {
+                // Button 自带手势优先于行上的 onTapGesture，点 ⓘ 不会误勾选完成
+                Button {
+                    let target = PlanEditorTarget(
+                        date: item.date ?? LTData.startOfDay(Date()),
+                        existing: item,
+                        defaultStart: item.isScheduled ? item.startMinuteResolved : currentHourMinute,
+                        allowsDelete: true,
+                        preservesUnscheduled: !item.isScheduled
+                    )
+                    pendingMoveDay = nil
+                    DispatchQueue.main.async {
+                        presentedRoute = .block(target)
+                        rowSheet = .block(target)
+                    }
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("编辑")
             }
         }
         .contentShape(Rectangle())
@@ -1534,6 +1606,19 @@ struct PlanEditorTarget: Identifiable {
     let date: Date
     let existing: PlanItem?
     let defaultStart: Int
+    /// 仅时间线计划行 ⓘ 入口为 true：编辑器显示「删除这条计划」并可二次确认
+    let allowsDelete: Bool
+    /// 与 allowsDelete 同入口：未排计划默认保持未排，仅改文字不自动排时间
+    let preservesUnscheduled: Bool
+
+    init(date: Date, existing: PlanItem?, defaultStart: Int,
+         allowsDelete: Bool = false, preservesUnscheduled: Bool = false) {
+        self.date = date
+        self.existing = existing
+        self.defaultStart = defaultStart
+        self.allowsDelete = allowsDelete
+        self.preservesUnscheduled = preservesUnscheduled
+    }
 }
 
 struct PlanBlockEditor: View {
@@ -1548,6 +1633,9 @@ struct PlanBlockEditor: View {
     @State private var startDate: Date
     @State private var endDate: Date
     @FocusState private var focused: Bool
+    /// 时间线 ⓘ 入口编辑未排计划时的「安排时段」开关：默认关，仅改文字不自动排时间
+    @State private var scheduleEnabled: Bool
+    @State private var confirmDelete = false
 
     init(target: PlanEditorTarget) {
         self.target = target
@@ -1563,6 +1651,15 @@ struct PlanBlockEditor: View {
         _dayDate = State(initialValue: day)
         _startDate = State(initialValue: day.addingTimeInterval(TimeInterval(startMinute * 60)))
         _endDate = State(initialValue: day.addingTimeInterval(TimeInterval(endMinute * 60)))
+        // 未排计划 + 时间线 ⓘ 入口：默认不排时段；其余原有入口都保持打开（按原行为排时段）
+        let keepsUnscheduled = target.existing.map { !$0.isScheduled && target.preservesUnscheduled } ?? false
+        _scheduleEnabled = State(initialValue: !keepsUnscheduled)
+    }
+
+    /// 时间线 ⓘ 入口编辑未排计划：可保持未排时段，不强制排时间
+    private var canKeepUnscheduled: Bool {
+        guard let existing = target.existing else { return false }
+        return !existing.isScheduled && target.preservesUnscheduled
     }
 
     /// 开始时刻（分钟，0…1435；保存时留出至少 5 分钟给结束）
@@ -1592,17 +1689,30 @@ struct PlanBlockEditor: View {
                 } header: {
                     Text("计划内容")
                 } footer: {
-                    Text("会出现在 \(Fmt.fullDay(dayDate)) 的时间轴上。")
+                    if scheduleEnabled {
+                        Text("会出现在 \(Fmt.fullDay(dayDate)) 的时间轴上。")
+                    } else {
+                        Text("会出现在 \(Fmt.fullDay(dayDate)) 的计划列表里，不安排具体时段。")
+                    }
                 }
 
                 Section {
                     DatePicker("日期", selection: $dayDate, displayedComponents: .date)
-                    DatePicker("开始", selection: $startDate, displayedComponents: .hourAndMinute)
-                    DatePicker("结束", selection: $endDate, displayedComponents: .hourAndMinute)
+                    if canKeepUnscheduled {
+                        Toggle("安排时段", isOn: $scheduleEnabled)
+                    }
+                    if scheduleEnabled {
+                        DatePicker("开始", selection: $startDate, displayedComponents: .hourAndMinute)
+                        DatePicker("结束", selection: $endDate, displayedComponents: .hourAndMinute)
+                    }
                 } header: {
                     Text("日期与时段")
                 } footer: {
-                    Text("时长 \(durationMinutes) 分钟")
+                    if scheduleEnabled {
+                        Text("时长 \(durationMinutes) 分钟")
+                    } else {
+                        Text("保持未排时段，仅修改内容不会自动安排时间。")
+                    }
                 }
 
                 if let existing = target.existing, existing.isScheduled {
@@ -1620,8 +1730,30 @@ struct PlanBlockEditor: View {
                         Text("计划会回到未安排时段列表，可随时再排时间。")
                     }
                 }
+
+                if target.allowsDelete, let existing = target.existing {
+                    Section {
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label("删除这条计划", systemImage: "trash")
+                                .foregroundStyle(.red)
+                        }
+                        .tint(.red)
+                        .confirmationDialog(
+                            "删除后无法恢复，确认删除？",
+                            isPresented: $confirmDelete,
+                            titleVisibility: .visible
+                        ) {
+                            Button("删除", role: .destructive) { deleteExisting(existing) }
+                            Button("取消", role: .cancel) {}
+                        }
+                    } footer: {
+                        Text("删除会移除整条计划，不只是移除时间安排。")
+                    }
+                }
             }
-            .navigationTitle("排计划")
+            .navigationTitle(target.allowsDelete ? "编辑计划" : "排计划")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -1682,11 +1814,34 @@ struct PlanBlockEditor: View {
             item.sortOrder = nextOrder
         }
         item.text = value
-        // 日期统一写当天 0 点：改日期只换「属于哪一天」，hour/startMinute/endMinute 原样保留
-        item.date = LTData.startOfDay(dayDate)
-        item.setSchedule(startMinute: start, endMinute: end)
+        // 日期统一写当天 0 点：改日期只换「属于哪一天」；未排条目保持未排时修正排序值防撞号
+        let newDay = LTData.startOfDay(dayDate)
+        let dayChanged = item.date.map { !LTData.isSameDay($0, newDay) } ?? true
+        item.date = newDay
+        if !item.isScheduled, target.preservesUnscheduled, dayChanged {
+            item.sortOrder = item.sortOrderAfterMoving(to: newDay, in: context)
+        }
+        switch PlanEditSchedulePolicy.action(
+            existingIsScheduled: target.existing?.isScheduled,
+            preservesUnscheduled: target.preservesUnscheduled,
+            scheduleEnabled: scheduleEnabled,
+            startMinute: start,
+            endMinute: end
+        ) {
+        case .preserveUnscheduled:
+            break   // 未排计划仅改文字/日期：保持未排时段，不自动排时间
+        case .set(let s, let e):
+            item.setSchedule(startMinute: s, endMinute: e)
+        }
         LTData.save(context)
         Haptics.success()
+        dismiss()
+    }
+
+    /// 删除整条计划（不是移除时间安排）：仅时间线 ⓘ 入口可达，二次确认后调用
+    private func deleteExisting(_ existing: PlanItem) {
+        let deleted = PlanDeleteAction.run(existing, in: context)
+        if deleted { Haptics.success() }
         dismiss()
     }
 }

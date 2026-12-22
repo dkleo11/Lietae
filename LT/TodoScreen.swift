@@ -1,3 +1,4 @@
+import CoreData
 import SwiftUI
 
 struct TodoScreen: View {
@@ -408,11 +409,47 @@ struct TodoRow: View {
     }
 }
 
+// MARK: - 待办删除（仅时间线编辑入口启用）
+
+// >>> TodoDeleteActions
+/// 待办删除确认文案：循环待办必须明示删除整条循环，不只是本轮。
+enum TodoDeleteCopy {
+    static func title(isRepeating: Bool) -> String {
+        isRepeating ? "删除整条循环待办？" : "删除后无法恢复，确认删除？"
+    }
+
+    static func message(isRepeating: Bool) -> String? {
+        isRepeating ? "将删除整条循环及之后所有轮次，不只是本轮，且无法恢复。" : nil
+    }
+}
+
+/// 统一删除顺序：先清 EventKit 映射（顺手记墓碑），再删 Core Data 对象，最后保存。
+/// unmap/remove/save 可注入，独立测试据此验证先后顺序；生产路径由调用方传真实实现。
+enum TodoDeleteAction {
+    @discardableResult
+    static func run(
+        _ todo: TodoItem,
+        in context: NSManagedObjectContext,
+        unmap: (String) -> Void,
+        remove: (TodoItem, NSManagedObjectContext) -> Void = { item, ctx in ctx.delete(item) },
+        save: (NSManagedObjectContext) -> Void = { ctx in LTData.save(ctx) }
+    ) -> Bool {
+        guard !todo.isDeleted, todo.managedObjectContext != nil else { return false }
+        if let uuid = todo.id?.uuidString { unmap(uuid) }
+        remove(todo, context)
+        save(context)
+        return true
+    }
+}
+// <<< TodoDeleteActions
+
 // MARK: - 新建 / 编辑待办
 
 struct TodoEditor: View {
     /// nil = 新建；非 nil = 编辑这条待办（回填后保存时原地更新）
     let todo: TodoItem?
+    /// 仅时间线日卡入口传 true：显示「删除待办」；待办页/日页黄色块编辑保持无删除入口
+    let allowsDelete: Bool
     @Environment(\.managedObjectContext) private var context
     @Environment(\.dismiss) private var dismiss
 
@@ -432,6 +469,8 @@ struct TodoEditor: View {
     /// 保存进行中标志：第一次点「保存」立刻置 true 并禁用按钮，
     /// 异步收键盘窗口内的重复点击直接丢弃，保证同一个编辑器会话最多只创建/更新一条待办
     @State private var saving = false
+    /// 删除确认弹窗（仅 allowsDelete 时可用）
+    @State private var confirmDelete = false
 
     private let repeatUnits = [("hour", "小时"), ("day", "天"), ("week", "周"), ("month", "月"), ("year", "年")]
 
@@ -439,8 +478,9 @@ struct TodoEditor: View {
     /// dueDate：新建时的默认截止日（时间线日卡右上角 + 用它落在当前选中日）；编辑已有待办时忽略。
     /// defaultHasTime：新建且指定了 dueDate 时是否一进来就点亮「指定时间」（时间线日卡 + 传 true，
     /// 用户打开就能改时刻）；待办页「新待办」保持默认 false，只预选日期。
-    init(todo: TodoItem? = nil, dueDate: Date? = nil, defaultHasTime: Bool = false) {
+    init(todo: TodoItem? = nil, dueDate: Date? = nil, defaultHasTime: Bool = false, allowsDelete: Bool = false) {
         self.todo = todo
+        self.allowsDelete = allowsDelete
         _title = State(initialValue: todo?.title ?? "")
         if let due = todo?.dueDate {
             _hasDate = State(initialValue: true)
@@ -560,6 +600,35 @@ struct TodoEditor: View {
                         Text("开启后，每隔指定时间重复提醒。")
                     }
                 }
+                if allowsDelete, let existing = todo {
+                    Section {
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label(existing.repeatRule != nil ? "删除整条循环待办" : "删除待办", systemImage: "trash")
+                                .foregroundStyle(.red)
+                        }
+                        .tint(.red)
+                        .confirmationDialog(
+                            TodoDeleteCopy.title(isRepeating: existing.repeatRule != nil),
+                            isPresented: $confirmDelete,
+                            titleVisibility: .visible
+                        ) {
+                            Button("删除", role: .destructive) { deleteTodo() }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            if let message = TodoDeleteCopy.message(isRepeating: existing.repeatRule != nil) {
+                                Text(message)
+                            }
+                        }
+                    } footer: {
+                        if existing.repeatRule != nil {
+                            Text("会删除整条循环及之后所有轮次，不只是本轮。")
+                        } else {
+                            Text("删除后无法恢复。")
+                        }
+                    }
+                }
             }
             .navigationTitle(todo == nil ? "新待办" : "编辑待办")
             .navigationBarTitleDisplayMode(.inline)
@@ -622,6 +691,16 @@ struct TodoEditor: View {
             cursor = next
         }
         return count
+    }
+
+    /// 删除当前待办：只有时间线入口会显示该按钮；统一 helper 保证先 unmap 再删 Core Data
+    private func deleteTodo() {
+        guard let todo else { dismiss(); return }
+        let deleted = TodoDeleteAction.run(todo, in: context, unmap: { uuid in
+            EventKitSync.shared.unmapTodo(uuid)
+        })
+        if deleted { Haptics.success() }
+        dismiss()
     }
 
     private func save() {

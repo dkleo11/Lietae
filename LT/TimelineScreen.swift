@@ -329,7 +329,8 @@ struct TimelineScreen: View {
                 .presentationDetents([.medium, .large])
             }
             .sheet(item: $editingTodo) { todo in
-                TodoEditor(todo: todo)
+                // 时间线入口开启删除：先走既有 EventKit unmap 再删 Core Data；循环待办确认明示删整条循环
+                TodoEditor(todo: todo, allowsDelete: true)
             }
             // 计划卡 / 待办卡右上角的「+」：在当前选中日上新增一条（与顶部工具栏的补录 + 互不相干）
             .sheet(item: $addingPlanDay) { target in
@@ -436,6 +437,7 @@ struct TimelineScreen: View {
                         item: p,
                         showsHour: p.isScheduled,
                         allowsSchedule: false,
+                        allowsInfoEdit: true,
                         // 勾选/取消后 +1：本卡卡头的 done/总数在父视图算，行内重绘不会让它失效
                         onDoneChange: { cardCountTick &+= 1 },
                         onSchedule: {}
