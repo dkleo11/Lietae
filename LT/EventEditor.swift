@@ -9,6 +9,30 @@ struct EditorTarget: Identifiable {
     let prefillNote: String
 }
 
+/// 编辑器保存后的结果提示：有冲突改动时展示明细，点「好」再关闭编辑器
+private struct EditorSaveNotice: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    /// 「好」后是否关闭编辑器（保存失败时留在面板里让用户重试）
+    let dismissOnOK: Bool
+}
+
+/// 合并确认与保存结果共用一个 alert 出口，避免同一视图挂多个 alert 时互相顶掉
+private enum EditorAlert: Identifiable {
+    case merge(TimeEvent)
+    case notice(EditorSaveNotice)
+
+    var id: String {
+        switch self {
+        case .merge(let event):
+            return "merge-\(event.id?.uuidString ?? event.objectID.uriRepresentation().absoluteString)"
+        case .notice(let notice):
+            return "notice-\(notice.id.uuidString)"
+        }
+    }
+}
+
 struct EventEditor: View {
     @Environment(\.managedObjectContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -23,10 +47,8 @@ struct EventEditor: View {
     @State private var showSplitSheet = false
     /// 待合并的相邻记录（非 nil 时弹出合并确认）
     @State private var pendingMerge: TimeEvent?
-    @State private var showMergeAlert = false
-    /// 与新区间重叠、保存前需要确认覆盖的其它记录
-    @State private var pendingOverwrite: [TimeEvent] = []
-    @State private var showOverwriteAlert = false
+    /// 合并确认 / 保存完成报告 / 保存失败提示共用的 alert 状态
+    @State private var activeAlert: EditorAlert?
 
     @FetchRequest(sortDescriptors: [NSSortDescriptor(key: "order", ascending: true)])
     private var categories: FetchedResults<TimeCategory>
@@ -247,17 +269,24 @@ struct EventEditor: View {
                     performSplit(points)
                 }
             }
-            .alert("合并记录", isPresented: $showMergeAlert) {
-                Button("合并", role: .destructive) { applyMerge() }
-                Button("取消", role: .cancel) { pendingMerge = nil }
-            } message: {
-                Text(mergeMessage)
-            }
-            .alert("时间重叠", isPresented: $showOverwriteAlert) {
-                Button("覆盖", role: .destructive) { applyOverwrite() }
-                Button("取消", role: .cancel) { pendingOverwrite = [] }
-            } message: {
-                Text(overwriteMessage)
+            .alert(item: $activeAlert) { alert in
+                switch alert {
+                case .merge:
+                    return Alert(
+                        title: Text("合并记录"),
+                        message: Text(mergeMessage),
+                        primaryButton: .destructive(Text("合并")) { applyMerge() },
+                        secondaryButton: .cancel(Text("取消")) { pendingMerge = nil }
+                    )
+                case .notice(let notice):
+                    return Alert(
+                        title: Text(notice.title),
+                        message: Text(notice.message),
+                        dismissButton: .default(Text("好")) {
+                            if notice.dismissOnOK { dismiss() }
+                        }
+                    )
+                }
             }
         }
     }
@@ -299,157 +328,130 @@ struct EventEditor: View {
             return
         }
         if wasRunning {
-            // 编辑备注/分类不改变计时中状态（end 保持 nil）
-            persist(target.event, start: start, end: nil)
+            // 编辑备注/分类/开始时间不改变计时中状态（end 保持 nil），不参与覆盖裁切
+            persistRunning(target.event)
             return
         }
         let newStart = start
         let newEnd = max(end, start)
-        let overlaps = newlyOverwrittenEvents(from: newStart, to: newEnd)
-        guard overlaps.isEmpty else {
-            // 与已有记录重叠：不直接保存，先弹系统提示，确认后再裁剪被覆盖的记录
-            pendingOverwrite = overlaps
-            showOverwriteAlert = true
-            return
+        do {
+            // 手动保存的时段原样优先：同一笔事务内裁切/拆分/移除冲突记录并写回本记录
+            let report = try EventConflictResolver.saveTakingPriority(
+                target: target.event,
+                newStart: newStart,
+                newEnd: newEnd,
+                category: category,
+                note: note,
+                in: context,
+                onDelete: { uuid in EventKitSync.shared.unmapEvent(uuid.uuidString) }
+            )
+            Haptics.success()
+            if report.hasChanges {
+                // 保存已落库，再列出哪些记录被更动及保留/覆盖结果；点「好」关闭面板
+                activeAlert = .notice(EditorSaveNotice(
+                    title: "已保存",
+                    message: saveReportMessage(report),
+                    dismissOnOK: true
+                ))
+            } else {
+                dismiss()
+            }
+        } catch EventConflictError.targetUnavailable {
+            // 目标对象已被删除（如云同步合并）：不写、不建新对象、不保存，直接关闭
+            dismiss()
+        } catch {
+            activeAlert = .notice(EditorSaveNotice(
+                title: "保存失败",
+                message: "本次修改未保存，已全部回滚，请重试。",
+                dismissOnOK: false
+            ))
         }
-        persist(target.event, start: newStart, end: newEnd)
     }
 
-    /// 本记录编辑前的时间窗（新建记录为 nil）
-    private var originalSpan: (start: Date, end: Date)? {
-        guard let e = target.event, let s = e.start, let en = e.end else { return nil }
-        return (s, en)
-    }
-
-    /// 这次编辑「新压住」的其它已结束记录。
-    /// 只有覆盖范围比改动前更大才算被这次调整覆盖：Lietae 本身允许并行记录（多条同时进行），
-    /// 编辑一条本来就和别的记录重叠的记录（哪怕只是改备注）时不能把并行的那条当被覆盖砍掉。
-    private func newlyOverwrittenEvents(from newStart: Date, to newEnd: Date) -> [TimeEvent] {
-        let overlapping = overlappingEvents(from: newStart, to: newEnd)
-        guard let old = originalSpan else { return overlapping }
-        return overlapping.filter { o in
-            let before = Self.overlapSeconds(o, from: old.start, to: old.end)
-            let after = Self.overlapSeconds(o, from: newStart, to: newEnd)
-            return after > before + 0.5
-        }
-    }
-
-    /// 其它记录与给定时间窗的重叠秒数
-    private static func overlapSeconds(_ event: TimeEvent, from start: Date, to end: Date) -> TimeInterval {
-        guard let s = event.start, let e = event.end, s < end, e > start else { return 0 }
-        return max(0, min(e, end).timeIntervalSince(max(s, start)))
-    }
-
-    /// 统一落库：end 为 nil 表示仍在计时中；分类与备注取表单当前值
-    private func persist(_ event: TimeEvent?, start newStart: Date, end newEnd: Date?) {
-        // 目标对象已被删除（如云同步合并）：不写、不建新对象、不保存，直接关闭
-        if let event, event.managedObjectContext == nil {
+    /// 计时中的记录只更新表单字段，保持 end == nil；保存失败回滚，避免半截写入
+    private func persistRunning(_ event: TimeEvent?) {
+        guard let e = event, e.managedObjectContext === context, !e.isDeleted else {
             dismiss()
             return
         }
-        let e = event ?? TimeEvent(context: context)
-        if event == nil { e.id = UUID() }
-        e.start = newStart
-        e.end = newEnd
+        e.start = start
         e.note = note
         e.category = category
-        LTData.save(context)
+        guard commitOrRollback() else { return }
         Haptics.success()
         dismiss()
     }
 
-    /// 与新区间重叠的其它已结束记录（排除自身；取前后各 1 天窗口，计时中的记录不参与覆盖）
-    private func overlappingEvents(from newStart: Date, to newEnd: Date) -> [TimeEvent] {
-        // 零时长记录（开始=结束）覆盖不了任何东西：没有正区间可谈。
-        // 不能把「包含这一瞬」的既有记录当被覆盖弹删除确认（用户只是把时分调成了同一刻）。
-        guard newEnd > newStart else { return [] }
-        let request = NSFetchRequest<TimeEvent>(entityName: "TimeEvent")
-        request.sortDescriptors = [NSSortDescriptor(key: "start", ascending: true)]
-        request.predicate = NSPredicate(
-            format: "end != nil AND start >= %@ AND start <= %@",
-            LTData.addDays(newStart, -1) as NSDate,
-            LTData.addDays(newEnd, 1) as NSDate
-        )
-        let all = (try? context.fetch(request)) ?? []
-        let current = target.event
-        return all.filter { o in
-            if let current, o === current { return false }
-            guard let os = o.start, let oe = o.end else { return false }
-            return os < newEnd && oe > newStart
+    /// 编辑器内所有写入共用同一提交口径：一次 save 成功，失败整笔回滚且留在面板提示
+    @discardableResult
+    private func commitOrRollback() -> Bool {
+        do {
+            try context.save()
+            return true
+        } catch {
+            context.rollback()
+            activeAlert = .notice(EditorSaveNotice(
+                title: "保存失败",
+                message: "本次修改未保存，已全部回滚，请重试。",
+                dismissOnOK: false
+            ))
+            return false
         }
     }
 
-    /// 覆盖提示正文：逐条列出现有记录与覆盖后保留的区间
-    private var overwriteMessage: String {
-        let newStart = start
-        let newEnd = max(end, start)
-        let lines: [String] = pendingOverwrite.compactMap { o in
-            guard let os = o.start, let oe = o.end else { return nil }
-            let name = o.category?.name ?? "未分类"
-            let label = o.note.isEmpty ? "「\(name)」" : "「\(name)／\(o.note)」"
-            let range = "\(Fmt.clock(os))–\(Fmt.clock(oe))"
-            let keep: String
-            if os >= newStart && oe <= newEnd {
-                keep = "将被删除"
-            } else if os < newStart && oe <= newEnd {
-                keep = "将保留 \(Fmt.clock(os))–\(Fmt.clock(newStart))"
-            } else if os >= newStart && oe > newEnd {
-                keep = "将保留 \(Fmt.clock(newEnd))–\(Fmt.clock(oe))"
+    /// 保存后提示正文：新时段 + 每条被更动记录的旧时段与保留结果
+    private func saveReportMessage(_ report: EventConflictReport) -> String {
+        var lines: [String] = []
+        let savedLabel = Self.eventLabel(categoryName: category?.name, note: note)
+        lines.append("本记录新时段：\(savedLabel) \(stamp(report.start))–\(stamp(report.end))")
+        lines.append("以下重叠记录已按本记录优先调整：")
+        for change in report.changes {
+            let who = Self.eventLabel(categoryName: change.categoryName, note: change.note)
+            let oldRange: String
+            if let oldEnd = change.originalEnd {
+                oldRange = "\(stamp(change.originalStart))–\(stamp(oldEnd))"
             } else {
-                keep = "将保留 \(Fmt.clock(os))–\(Fmt.clock(newStart)) 与 \(Fmt.clock(newEnd))–\(Fmt.clock(oe))"
+                oldRange = "\(stamp(change.originalStart)) 起计时中"
             }
-            return "\(label)\(range)：\(keep)"
+            let result: String
+            if change.keptRanges.isEmpty {
+                result = change.originalEnd == nil
+                    ? "已移除（无剩余正时长）"
+                    : "已移除（完全覆盖）"
+            } else if change.keptRanges.count >= 2 {
+                let parts = change.keptRanges
+                    .map { "\(stamp($0.start))–\(stamp($0.end))" }
+                    .joined(separator: " 与 ")
+                result = "已拆分为 \(parts)（保留原分类与备注）"
+            } else if change.originalEnd == nil {
+                result = "已在 \(stamp(change.keptRanges[0].end)) 结束（不续计）"
+            } else {
+                let kept = change.keptRanges[0]
+                result = "已调整为 \(stamp(kept.start))–\(stamp(kept.end))"
+            }
+            lines.append("· \(who) \(oldRange) → \(result)")
         }
-        let body = lines.isEmpty ? "新的时间与已有记录重叠。" : lines.joined(separator: "\n")
-        return body + "\n\n确认后以本记录的时间为准。"
+        return lines.joined(separator: "\n")
     }
 
-    /// 确认覆盖：按本记录的新区间裁剪被覆盖的记录，再保存本记录
-    private func applyOverwrite() {
-        // 弹窗期间本记录可能已被云同步删除：先确认目标还在，避免只裁掉别的记录却丢本记录
-        if let e = target.event, e.managedObjectContext == nil {
-            pendingOverwrite = []
-            dismiss()
-            return
-        }
-        let newStart = start
-        let newEnd = max(end, start)
-        for o in pendingOverwrite { trim(o, start: newStart, end: newEnd) }
-        pendingOverwrite = []
-        persist(target.event, start: newStart, end: newEnd)
+    /// 提示文案里的时刻：同一自然日只写时分，跨日补上日期
+    private func stamp(_ date: Date) -> String {
+        if LTData.isSameDay(date, start) { return Fmt.clock(date) }
+        return "\(Fmt.dayTitle(date)) \(Fmt.clock(date))"
     }
 
-    /// 裁剪口径以本记录为准
-    private func trim(_ o: TimeEvent, start newStart: Date, end newEnd: Date) {
-        guard !o.isDeleted, o.managedObjectContext != nil,
-              let os = o.start, let oe = o.end else { return }
-        if os >= newStart && oe <= newEnd {
-            // 完全落在新区间内：先清系统日历映射（顺手记墓碑）再删，否则同步会把它导回来
-            if let uuid = o.id?.uuidString { EventKitSync.shared.unmapEvent(uuid) }
-            context.delete(o)
-        } else if os < newStart && oe <= newEnd {
-            o.end = newStart // 尾巴被覆盖：保留头段
-        } else if os >= newStart && oe > newEnd {
-            o.start = newEnd // 头被覆盖：保留尾段
-        } else if os < newStart && oe > newEnd {
-            // 新区间落在对方中间：头段留在原记录，尾段另建一条（新 UUID、同分类与备注）
-            o.end = newStart
-            let tail = TimeEvent(context: context)
-            tail.id = UUID()
-            tail.start = newEnd
-            tail.end = oe
-            tail.note = o.note
-            tail.category = o.category
-        }
+    private static func eventLabel(categoryName: String?, note: String) -> String {
+        let name = categoryName ?? "未分类"
+        return note.isEmpty ? "「\(name)」" : "「\(name)／\(note)」"
     }
 
     // MARK: - 合并
 
     /// 点合并入口：先弹系统确认，确认后才改库
     private func requestMerge(_ other: TimeEvent?) {
-        guard other != nil else { return }
+        guard let other else { return }
         pendingMerge = other
-        showMergeAlert = true
+        activeAlert = .merge(other)
     }
 
     private var mergeMessage: String {
@@ -463,8 +465,8 @@ struct EventEditor: View {
     private func applyMerge() {
         // 两个对象都可能被云同步删除：本记录脱离 context 时写属性会被静默丢弃，
         // 而相邻记录已被 delete —— 会只剩「删掉了一条、本记录没变」的半截结果
-        guard let current = target.event, current.managedObjectContext != nil,
-              let o = pendingMerge, o.managedObjectContext != nil,
+        guard let current = target.event, current.managedObjectContext === context, !current.isDeleted,
+              let o = pendingMerge, o.managedObjectContext === context, !o.isDeleted,
               let os = o.start, let oe = o.end else {
             pendingMerge = nil
             dismiss()
@@ -472,6 +474,7 @@ struct EventEditor: View {
         }
         let mergedStart = min(start, os)
         let mergedEnd = max(end, oe)
+        let neighborUUID = o.id?.uuidString
         current.start = mergedStart
         current.end = mergedEnd
         current.note = note
@@ -479,24 +482,34 @@ struct EventEditor: View {
         // 表单状态与写入后的记录保持一致
         start = mergedStart
         end = mergedEnd
-        // 先清系统日历映射（顺手记墓碑）再删相邻记录：否则同步会把它当新事件导回来
-        if let uuid = o.id?.uuidString { EventKitSync.shared.unmapEvent(uuid) }
+        // 同一笔 save 内改本记录并删除相邻记录；失败整笔回滚，避免「删了一条、另一条没变」
         context.delete(o)
-        LTData.save(context)
+        guard commitOrRollback() else {
+            pendingMerge = nil
+            return
+        }
+        // 落库成功后再清系统日历映射（顺手记墓碑）：否则同步会把它当新事件导回来；失败则映射不丢
+        if let neighborUUID { EventKitSync.shared.unmapEvent(neighborUUID) }
         pendingMerge = nil
         Haptics.success()
         dismiss()
     }
 
     private func deleteRecord() {
-        if let e = target.event {
-            // 先清同步映射（顺手记墓碑）再删本地对象：否则这条记录若来自系统日历导入，
-            // 下次同步会被当新事件重新导回来，删除永远不生效
-            if let uuid = e.id?.uuidString { EventKitSync.shared.unmapEvent(uuid) }
-            context.delete(e)
-            LTData.save(context)
-            Haptics.success()
+        guard let e = target.event else {
+            dismiss()
+            return
         }
+        guard e.managedObjectContext === context, !e.isDeleted else {
+            dismiss()
+            return
+        }
+        let uuid = e.id?.uuidString
+        context.delete(e)
+        guard commitOrRollback() else { return }
+        // 落库成功后再清同步映射（顺手记墓碑）：否则这条记录若来自系统日历导入，下次同步会被导回来
+        if let uuid { EventKitSync.shared.unmapEvent(uuid) }
+        Haptics.success()
         dismiss()
     }
 
@@ -510,7 +523,9 @@ struct EventEditor: View {
     /// 把一条记录拆成多段：原记录保留第一段，其后每段新建一条，最后只保存一次。
     /// 原记录 id 不变（保留 EventKitSync 映射），新段各自生成新 UUID。
     private func performSplit(_ points: [Date]) {
-        guard !wasRunning, let e = target.event, let firstCut = points.first else {
+        guard !wasRunning, let e = target.event,
+              e.managedObjectContext === context, !e.isDeleted,
+              let firstCut = points.first else {
             dismiss()
             return
         }
@@ -531,7 +546,8 @@ struct EventEditor: View {
             previous = next
         }
 
-        LTData.save(context)
+        // 原记录改动与新增分段同笔提交；失败回滚，不留下拆了一半的分段
+        guard commitOrRollback() else { return }
         Haptics.success()
         dismiss()
     }
