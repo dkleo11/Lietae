@@ -84,6 +84,15 @@
    },
    "versions": [
     {
+     "version": "2.2.0",
+     "buildVersion": "11",
+     "date": "2026-12-22T02:20:00Z",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v2.2.0/Lietae-2.2.0.ipa",
+     "size": 4805758,
+     "localizedDescription": "时间线计划与待办行右侧新增 ⓘ，可编辑并二次确认删除（循环待办明示删除整条循环）；时间记录保存改为手动时段优先，重叠旧记录自动裁切/拆分/移除，保存后逐条列出结果，失败整笔回滚；日页时间轴计划块须长按约 0.4 秒高亮后才能拖动改时段或时长；日页「日计划要点」点文字即可编辑，左侧圆圈只切换完成；时间线待办卡不再显示已完成待办，8 条上限与「还有 N 条」只算未完成；计划页月计划输入框加高到两倍（整卡 128→256pt）。",
+     "minOSVersion": "17.0"
+    },
+    {
      "version": "2.1.2",
      "buildVersion": "10",
      "date": "2026-12-13T02:12:00Z",
@@ -177,6 +186,15 @@
   }
  ],
  "news": [
+  {
+   "title": "Lietae 2.2.0：时间线直接编辑与删除，记录冲突自动裁切并说明",
+   "identifier": "lietae-2.2.0-release",
+   "caption": "时间线计划与待办行右侧新增 ⓘ 编辑，可确认删除（循环待办明示删整条循环）；时间记录手动保存优先，重叠记录自动裁切/拆分并在保存后逐条告知；日页计划块先长按高亮才能拖动；日页要点行点文字即可编辑；时间线待办卡隐藏已完成；月计划输入框加高到两倍。",
+   "date": "2026-12-22",
+   "notify": true,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae/releases/tag/v2.2.0"
+  },
   {
    "title": "Lietae 2.1.1：计划长按就能改时段，循环待办自动排下一次",
    "identifier": "lietae-2.1.1-release",
