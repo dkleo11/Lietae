@@ -332,6 +332,8 @@ struct PlanDayView: View {
                 PlanPointRow(
                     item: item,
                     showsHour: false,
+                    // 日页行：点圆圈右边的白色行打开该条编辑；圆圈仍是独立完成按钮
+                    editsOnRowTap: true,
                     // 勾选后 +1：顶部摘要「计划 x/y」是父视图算的，行内重绘不会让它失效
                     onDoneChange: { planDoneTick &+= 1 }
                 ) {
@@ -341,6 +343,9 @@ struct PlanDayView: View {
                         defaultStart: suggestedStartMinute
                     )
                 }
+                // 行内容自己铺满整张白底卡片（内部 padding 还原原 List inset），
+                // 这样圆圈右边一直到卡片右缘（含原右侧 inset）都是编辑命中区
+                .listRowInsets(EdgeInsets())
             }
             .onDelete { indexSet in
                 deletePoints(unscheduledItems, indexSet)
@@ -1340,6 +1345,37 @@ enum PlanDeleteAction {
 }
 // <<< PlanInfoActions
 
+// >>> PlanPointRowEditPolicy
+/// 计划要点行点击策略（日页 #6）：
+/// - 日页 unscheduledRows 开启 editsOnRowTap 后，点圆圈右边的白色行打开该条编辑；
+/// - 时间线今日计划卡等旧入口不开启，点行仍是切换完成；
+/// - 左侧圆圈是独立按钮，永远只切换完成，不弹编辑面板。
+enum PlanPointRowTapAction: Equatable {
+    case toggleDone
+    case editPlan
+}
+
+enum PlanPointRowEditPolicy {
+    static func rowTap(editsOnRowTap: Bool) -> PlanPointRowTapAction {
+        editsOnRowTap ? .editPlan : .toggleDone
+    }
+
+    static func circleTap() -> PlanPointRowTapAction {
+        .toggleDone
+    }
+
+    /// 日页行编辑复用时间线 ⓘ 的保持未排模式：未排计划仅改文字/日期不会自动排时间
+    static func preservesUnscheduled(isScheduled: Bool) -> Bool {
+        !isScheduled
+    }
+
+    /// 日页行点击编辑不启用删除（删除仍只从时间线 ⓘ 入口二次确认）
+    static func allowsDelete() -> Bool {
+        false
+    }
+}
+// <<< PlanPointRowEditPolicy
+
 // MARK: - 要点行
 
 struct PlanPointRow: View {
@@ -1352,6 +1388,9 @@ struct PlanPointRow: View {
     var allowsSchedule: Bool = true
     /// 仅时间线计划卡传 true：行尾显示 ⓘ 编辑按钮（复用计划编辑器，可确认删除）；其它页面保持原样
     var allowsInfoEdit: Bool = false
+    /// 日计划页要点行传 true：点圆圈右边的白色行打开该条编辑；左侧圆圈仍是独立完成按钮。
+    /// 默认 false 保持时间线卡等旧入口「点整行切换完成」的原交互。
+    var editsOnRowTap: Bool = false
     /// 勾选/取消完成后的回调。放在 `onSchedule` 之前：日页仍用尾随闭包传 `onSchedule`，
     /// 若把它排在最后，尾随闭包会误绑到这个可选回调上。
     /// 为什么需要它：行内用 @ObservedObject 只重绘本行，父视图里算的「已完成/总数」
@@ -1388,68 +1427,12 @@ struct PlanPointRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            CompletionCircle(done: item.isDone, size: 21)
-                .onTapGesture {
-                    guard item.managedObjectContext != nil else { return }
-                    item.isDone.toggle()
-                    LTData.save(context)
-                    onDoneChange()   // 通知父视图：卡头/摘要栏的完成计数要跟着重算
-                    Haptics.light()
-                }
-            Text(item.text)
-                .strikethrough(item.isDone, color: .secondary)
-                .foregroundStyle(item.isDone ? .secondary : .primary)
-            Spacer(minLength: 4)
-            // showsHour 是「这个上下文要显示时刻」的开关；再用 item.isScheduled 兜底：
-            // 行内改完时段后本条立即有徽标，不必等父视图（时间线卡）自己重算 showsHour
-            if showsHour || item.isScheduled {
-                Button(action: onSchedule) {
-                    Text(item.isScheduled
-                         ? Fmt.minuteRange(item.startMinuteResolved, item.endMinuteResolved)
-                         : "")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
-                }
-                .buttonStyle(.plain)
+        Group {
+            if editsOnRowTap {
+                editableRow
+            } else {
+                legacyRow
             }
-            if allowsInfoEdit {
-                // Button 自带手势优先于行上的 onTapGesture，点 ⓘ 不会误勾选完成
-                Button {
-                    let target = PlanEditorTarget(
-                        date: item.date ?? LTData.startOfDay(Date()),
-                        existing: item,
-                        defaultStart: item.isScheduled ? item.startMinuteResolved : currentHourMinute,
-                        allowsDelete: true,
-                        preservesUnscheduled: !item.isScheduled
-                    )
-                    pendingMoveDay = nil
-                    DispatchQueue.main.async {
-                        presentedRoute = .block(target)
-                        rowSheet = .block(target)
-                    }
-                } label: {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("编辑")
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            // 行内对象可能已被同步/清空删除，脱离 context 后写入会静默丢失
-            guard item.managedObjectContext != nil else { return }
-            item.isDone.toggle()
-            LTData.save(context)
-            onDoneChange()   // 行内点击同样要刷新父视图的完成计数
-            Haptics.light()
         }
         .contextMenu {
             // 日页与时间线页共用这一行：两处都能改时段、改日期。
@@ -1543,6 +1526,124 @@ struct PlanPointRow: View {
                 // 面板内容与路由是同一份值，时间线卡里这行被重算时也拿得到目标
                 PlanBlockEditor(target: target)
             }
+        }
+    }
+
+    /// 旧入口（时间线今日计划卡等）：点整行切换完成，保持原交互
+    private var legacyRow: some View {
+        HStack(spacing: 10) {
+            CompletionCircle(done: item.isDone, size: 21)
+                .onTapGesture { toggleDone() }
+            rowDetails
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { handleRowTap() }
+    }
+
+    /// 日计划页要点行：左侧圆圈是独立按钮只切换完成；
+    /// 圆圈右边一直到白底卡片右缘（含原右侧 List inset，用内部 padding 还原）都是编辑命中区。
+    private var editableRow: some View {
+        HStack(spacing: 0) {
+            Button(action: toggleDone) {
+                CompletionCircle(done: item.isDone, size: 21)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.isDone ? "标记未完成" : "标记完成")
+            .padding(.leading, 16)
+            .padding(.vertical, 11)
+
+            rowDetails
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 10)
+                .padding(.trailing, 16)
+                .padding(.vertical, 11)
+                .contentShape(Rectangle())
+                .onTapGesture { handleRowTap() }
+        }
+    }
+
+    /// 文字 + 右侧徽标 / ⓘ 按钮（两种行模式共用）
+    private var rowDetails: some View {
+        HStack(spacing: 10) {
+            Text(item.text)
+                .strikethrough(item.isDone, color: .secondary)
+                .foregroundStyle(item.isDone ? .secondary : .primary)
+            Spacer(minLength: 4)
+            // showsHour 是「这个上下文要显示时刻」的开关；再用 item.isScheduled 兜底：
+            // 行内改完时段后本条立即有徽标，不必等父视图（时间线卡）自己重算 showsHour
+            if showsHour || item.isScheduled {
+                Button(action: onSchedule) {
+                    Text(item.isScheduled
+                         ? Fmt.minuteRange(item.startMinuteResolved, item.endMinuteResolved)
+                         : "")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+                }
+                .buttonStyle(.plain)
+            }
+            if allowsInfoEdit {
+                // Button 自带手势优先于行上的 onTapGesture，点 ⓘ 不会误勾选完成
+                Button {
+                    let target = PlanEditorTarget(
+                        date: item.date ?? LTData.startOfDay(Date()),
+                        existing: item,
+                        defaultStart: item.isScheduled ? item.startMinuteResolved : currentHourMinute,
+                        allowsDelete: true,
+                        preservesUnscheduled: !item.isScheduled
+                    )
+                    pendingMoveDay = nil
+                    DispatchQueue.main.async {
+                        presentedRoute = .block(target)
+                        rowSheet = .block(target)
+                    }
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("编辑")
+            }
+        }
+    }
+
+    /// 行点击统一路由：旧入口切换完成；日页开启行编辑后打开该条编辑
+    private func handleRowTap() {
+        switch PlanPointRowEditPolicy.rowTap(editsOnRowTap: editsOnRowTap) {
+        case .toggleDone:
+            toggleDone()
+        case .editPlan:
+            openEditor()
+        }
+    }
+
+    private func toggleDone() {
+        // 行内对象可能已被同步/清空删除，脱离 context 后写入会静默丢失
+        guard item.managedObjectContext != nil else { return }
+        item.isDone.toggle()
+        LTData.save(context)
+        onDoneChange()   // 通知父视图：卡头/摘要栏的完成计数要跟着重算
+        Haptics.light()
+    }
+
+    /// 日页行点击编辑：复用时间线 ⓘ 的保持未排口径（未排仅改文字不排时间），但不启用删除
+    private func openEditor() {
+        let target = PlanEditorTarget(
+            date: item.date ?? LTData.startOfDay(Date()),
+            existing: item,
+            defaultStart: item.isScheduled ? item.startMinuteResolved : currentHourMinute,
+            allowsDelete: PlanPointRowEditPolicy.allowsDelete(),
+            preservesUnscheduled: PlanPointRowEditPolicy.preservesUnscheduled(isScheduled: item.isScheduled)
+        )
+        pendingMoveDay = nil
+        DispatchQueue.main.async {
+            presentedRoute = .block(target)
+            rowSheet = .block(target)
         }
     }
 
