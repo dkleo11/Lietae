@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreData
+import UIKit
 
 /// 日页 iPad 双栏布局常量（compact 不使用）
 private enum DayLayout {
@@ -945,7 +946,7 @@ struct DayTimelineBoard: View {
 // MARK: - 单个计划块（点击编辑、长按高亮后拖动整块或拖底边改时长）
 
 /// 计划块「长按达标后才能拖」的纯逻辑策略。
-/// SwiftUI 手势层只用 `LongPressGesture.sequenced(before: DragGesture)` 驱动阶段，
+/// UIKit 手势识别器 + `PlanBlockGestureTracker` 驱动阶段，
 /// 阈值、命中与夹取吸附口径集中放在这里，便于独立测试直接抽取验证。
 private struct PlanBlockDragSession: Equatable {
     /// 长按已持续到阈值：驱动块高亮，也是进入拖动的唯一门禁
@@ -972,6 +973,8 @@ private enum PlanBlockDragPolicy {
     static let longPressDuration: TimeInterval = 0.4
     /// 长按允许的手指抖动半径；超过即长按失败、交还 List 滚动
     static let longPressMaxDistance: CGFloat = 10
+    /// 短按编辑允许的抖动半径；超过即不算点击（与旧拖动实现口径一致）
+    static let tapMaxDistance: CGFloat = 6
     /// 块底 12pt 内按下 = 拉伸，其余 = 整块移动
     static let resizeEdgeHeight: CGFloat = 12
     static let snapMinutes = 5
@@ -1032,6 +1035,122 @@ private enum PlanBlockDragPolicy {
     }
 }
 
+/// 一次触摸的阶段状态机（不依赖 SwiftUI 顺序手势的 updating 回调）。
+///
+/// 背景：`LongPressGesture.sequenced(before: DragGesture)` 的 `.updating`
+/// 只在拖动真正产生位移后才回调；手指停住不动时 `.first(true)` /
+/// `.second(true, nil)` 不会驱动视图刷新，所以「长按达标即高亮」不能用它。
+/// UIKit 长按识别器在阈值到达时直接把状态切到 `.began`，再由本状态机决定
+/// 高亮（armed）、同一次触摸继续拖动（dragging）、松手提交或取消复位。
+private struct PlanBlockGestureTracker {
+    enum Phase: Equatable {
+        case idle
+        case holding
+        case armed
+        case dragging
+        case failed
+    }
+
+    enum MoveResult: Equatable {
+        case none
+        case failed
+        case dragging(startLocalY: CGFloat, translation: CGSize)
+    }
+
+    enum EndResult: Equatable {
+        case none
+        case tap
+        case commit(startLocalY: CGFloat, translation: CGSize)
+        /// 长按已达标但松手前没有拖动：复位高亮，不编辑、不提交
+        case noop
+    }
+
+    private(set) var phase: Phase = .idle
+    private(set) var startLocalY: CGFloat = 0
+    private(set) var startWindowPoint: CGPoint = .zero
+    private(set) var currentWindowPoint: CGPoint = .zero
+
+    var isArmedOrDragging: Bool { phase == .armed || phase == .dragging }
+
+    var translation: CGSize {
+        CGSize(
+            width: currentWindowPoint.x - startWindowPoint.x,
+            height: currentWindowPoint.y - startWindowPoint.y
+        )
+    }
+
+    private var distance: CGFloat {
+        hypot(translation.width, translation.height)
+    }
+
+    mutating func began(localPoint: CGPoint, windowPoint: CGPoint) -> Bool {
+        guard phase == .idle else { return false }
+        phase = .holding
+        startLocalY = localPoint.y
+        startWindowPoint = windowPoint
+        currentWindowPoint = windowPoint
+        return true
+    }
+
+    /// 触摸持续时间到阈值即进入 armed（高亮、可拖），不要求发生任何位移。
+    /// 未到阈值返回 false 且保持 holding；移动超出容差则进入 failed。
+    mutating func armIfReady(elapsed: TimeInterval) -> Bool {
+        guard phase == .holding, elapsed >= PlanBlockDragPolicy.longPressDuration else { return false }
+        guard distance <= PlanBlockDragPolicy.longPressMaxDistance else {
+            phase = .failed
+            return false
+        }
+        phase = .armed
+        return true
+    }
+
+    mutating func moved(windowPoint: CGPoint) -> MoveResult {
+        currentWindowPoint = windowPoint
+        switch phase {
+        case .holding:
+            guard distance <= PlanBlockDragPolicy.longPressMaxDistance else {
+                phase = .failed
+                return .failed
+            }
+            return .none
+        case .armed, .dragging:
+            phase = .dragging
+            return .dragging(startLocalY: startLocalY, translation: translation)
+        case .idle, .failed:
+            return .none
+        }
+    }
+
+    mutating func ended(windowPoint: CGPoint, elapsed: TimeInterval) -> EndResult {
+        currentWindowPoint = windowPoint
+        let previous = phase
+        phase = .idle
+        switch previous {
+        case .holding:
+            let isTap = elapsed < PlanBlockDragPolicy.longPressDuration
+                && distance <= PlanBlockDragPolicy.tapMaxDistance
+            return isTap ? .tap : .noop
+        case .armed:
+            return .noop
+        case .dragging:
+            return .commit(startLocalY: startLocalY, translation: translation)
+        case .idle, .failed:
+            return .none
+        }
+    }
+
+    /// 触摸被系统取消：返回是否需要清空高亮/预览（只有已 arm 或拖动中才需要）
+    mutating func cancelled() -> Bool {
+        let wasActive = isArmedOrDragging
+        phase = .idle
+        return wasActive
+    }
+
+    mutating func reset() {
+        phase = .idle
+    }
+}
+
 private struct PlanBlockCard: View {
     @Environment(\.managedObjectContext) private var context
     /// @ObservedObject：setSchedule / isDone 原地修改时块几何与样式立即重渲染，
@@ -1045,9 +1164,9 @@ private struct PlanBlockCard: View {
     let hourHeight: CGFloat
     let onEdit: () -> Void
 
-    /// 长按达标后的手势会话：@GestureState 在手势结束或取消时自动复位成默认值，
-    /// 高亮（isArmed）与拖动预览因此不会残留（不需要在 onEnded 里手动清）
-    @GestureState private var dragSession = PlanBlockDragSession()
+    /// 长按达标后的手势会话（@State：UIKit 识别器/定时器回调可直接写；
+    /// 结束/取消由 handleGestureEnded / handleGestureReset 显式复位，高亮与预览不残留）
+    @State private var dragSession = PlanBlockDragSession()
 
     /// 整块拖动中的连续位移预览（点）：拖动跟手，松手才按 5 分钟吸附写库
     private var moveTranslation: CGFloat { dragSession.moveTranslation }
@@ -1108,14 +1227,22 @@ private struct PlanBlockCard: View {
             .background(blockBackground)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                // 不用 SwiftUI sequenced 手势：它的 updating 在手指停住时不会回调，
+                // 长按达标也不会出高亮。UIKit 长按识别器在阈值到达即进入 .began，
+                // 回调 onBegan 立即把 isArmed 置真；同一次触摸的后续移动继续走 onChanged。
+                PlanBlockGestureOverlay(
+                    onBegan: handleGestureBegan,
+                    onChanged: handleGestureChanged,
+                    onEnded: handleGestureEnded,
+                    onReset: handleGestureReset,
+                    onTap: onEdit
+                )
+                .accessibilityHidden(true)
+            }
             .opacity(item.isDone ? 0.6 : 1)
             .scaleEffect(dragSession.isArmed ? 1.04 : 1)
             .animation(.easeOut(duration: 0.12), value: dragSession.isArmed)
-            // 未长按达标前只让 LongPressGesture 等待：手指一纵滑就被判失败、交还外层 List 滚动。
-            // 长按达标后手势进入 DragGesture 阶段，再由 highPriorityGesture 压过 List 滚动接管拖动。
-            // 移动与拉伸合并在同一个手势里：分成两个会互相抢——底边拉伸会变成整块移动。
-            .highPriorityGesture(blockDragGesture)
-            .onTapGesture { onEdit() }
             .onChange(of: dragSession.isArmed) { _, armed in
                 if armed { Haptics.light() }
             }
@@ -1125,6 +1252,7 @@ private struct PlanBlockCard: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.text)，\(Fmt.minuteRange(previewStart, previewEnd))")
             .accessibilityHint("轻点编辑，长按后拖动调整时间，拖底边调整时长")
+            .accessibilityAction { onEdit() }
     }
 
     @ViewBuilder
@@ -1170,44 +1298,38 @@ private struct PlanBlockCard: View {
 
     // MARK: 手势
 
-    /// 长按达标后才允许拖动（#4）：
-    /// 1. 未长按 / 普通纵滑：LongPressGesture 在手指移出容差或提前松手时失败，不产生任何拖动，
-    ///    外层 List 照常滚动；
-    /// 2. 长按持续到阈值：`.first(true)` → isArmed，块高亮并给一次轻触反馈；
-    /// 3. 随后手指移动：`DragGesture(minimumDistance: 0)` 阶段更新位移预览（hit-test 决定整块/底边）；
-    /// 4. 松手：onEnded 按最终位移吸附写库；取消/结束由 @GestureState 自动复位，高亮与预览清零。
-    private var blockDragGesture: some Gesture {
-        LongPressGesture(
-            minimumDuration: PlanBlockDragPolicy.longPressDuration,
-            maximumDistance: PlanBlockDragPolicy.longPressMaxDistance
+    /// 长按阈值到达（手指原地不动也算）：仅置 armed 高亮，此时还没有位移预览。
+    private func handleGestureBegan(_: CGFloat) {
+        dragSession = makeDragSession(
+            longPressSucceeded: true,
+            dragStartY: nil,
+            translation: nil
         )
-        .sequenced(before: DragGesture(minimumDistance: 0))
-        .updating($dragSession) { value, state, _ in
-            switch value {
-            case .first(let longPressSucceeded):
-                state = makeDragSession(
-                    longPressSucceeded: longPressSucceeded,
-                    dragStartY: nil,
-                    translation: nil
-                )
-            case .second(let longPressSucceeded, let drag):
-                state = makeDragSession(
-                    longPressSucceeded: longPressSucceeded,
-                    dragStartY: drag?.startLocation.y,
-                    translation: drag?.translation
-                )
-            }
-        }
-        .onEnded { value in
-            // 只有长按达标并真正进入拖动才提交；长按后原地松手/取消不误触编辑也不写库
-            guard case .second(true, let drag?) = value else { return }
-            let session = makeDragSession(
-                longPressSucceeded: true,
-                dragStartY: drag.startLocation.y,
-                translation: drag.translation
-            )
-            commitDrag(session)
-        }
+    }
+
+    /// 长按达标后同一次触摸继续移动：按按下位置决定整块移动/底边拉伸并预览。
+    private func handleGestureChanged(_ startY: CGFloat, _ translation: CGSize) {
+        dragSession = makeDragSession(
+            longPressSucceeded: true,
+            dragStartY: startY,
+            translation: translation
+        )
+    }
+
+    /// 松手：按最终位移吸附写库，并清空高亮与预览。
+    private func handleGestureEnded(_ startY: CGFloat, _ translation: CGSize) {
+        let session = makeDragSession(
+            longPressSucceeded: true,
+            dragStartY: startY,
+            translation: translation
+        )
+        dragSession = PlanBlockDragSession()
+        commitDrag(session)
+    }
+
+    /// 长按后原地松手 / 系统取消：只复位高亮与预览，不写库也不触发编辑。
+    private func handleGestureReset() {
+        dragSession = PlanBlockDragSession()
     }
 
     private func makeDragSession(
@@ -1297,6 +1419,277 @@ private struct TodoBlockCard: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("提醒事项，\(todo.title)")
             .accessibilityHint("轻点编辑")
+    }
+}
+
+// MARK: - 时间轴计划块手势（UIKit：阈值到达即回调 .began，不依赖拖动更新）
+
+/// UIKit 一侧只负责「触摸生命周期 + 精确定时」；阶段判定交给纯状态机 PlanBlockGestureTracker。
+/// 用自定义 UIGestureRecognizer 而不是 SwiftUI `LongPressGesture.sequenced(before:)`：
+/// 后者在手指未移动时不会调用 updating，长按达标后也没有可用的零位移 drag 值。
+private final class PlanBlockPressDragRecognizer: UIGestureRecognizer {
+    var onBegan: ((CGFloat) -> Void)?
+    var onChanged: ((CGFloat, CGSize) -> Void)?
+    var onEnded: ((CGFloat, CGSize) -> Void)?
+    var onReset: (() -> Void)?
+    var onTap: (() -> Void)?
+    /// 开始识别前再确认一次：外层列表正在滚动时不能抢成长按（普通纵滑优先）
+    var canBegin: (() -> Bool)?
+
+    private var tracker = PlanBlockGestureTracker()
+    private var armWorkItem: DispatchWorkItem?
+    private var touchStartTime: TimeInterval = 0
+    private var isTrackingTouch = false
+    private var trackedTouch: UITouch?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        // 拖动中再加一指（另一只手指/手掌误触）不能把当前手势打断
+        guard !isTrackingTouch else { return }
+        guard touches.count == 1, let touch = touches.first, let view else {
+            state = .failed
+            return
+        }
+        isTrackingTouch = true
+        trackedTouch = touch
+        touchStartTime = CACurrentMediaTime()
+        tracker = PlanBlockGestureTracker()
+        guard tracker.began(
+            localPoint: touch.location(in: view),
+            windowPoint: touch.location(in: nil)
+        ) else {
+            isTrackingTouch = false
+            trackedTouch = nil
+            state = .failed
+            return
+        }
+        scheduleArm(after: PlanBlockDragPolicy.longPressDuration)
+    }
+
+    private func trackedTouch(in touches: Set<UITouch>) -> UITouch? {
+        guard let tracked = trackedTouch, touches.contains(where: { $0 === tracked }) else { return nil }
+        return tracked
+    }
+
+    private func scheduleArm(after delay: TimeInterval) {
+        armWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.armIfReady() }
+        armWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// 定时器到点：不要求任何位移/事件，直接按阈值判定 armed 并回调高亮。
+    private func armIfReady() {
+        guard isTrackingTouch, state == .possible else { return }
+        let elapsed = CACurrentMediaTime() - touchStartTime
+        guard tracker.armIfReady(elapsed: elapsed) else {
+            if tracker.phase == .holding {
+                scheduleArm(after: max(0.001, PlanBlockDragPolicy.longPressDuration - elapsed))
+            } else if tracker.phase == .failed {
+                cancelArm()
+                isTrackingTouch = false
+                state = .failed
+            }
+            return
+        }
+        if canBegin?() == false {
+            cancelArm()
+            tracker.reset()
+            isTrackingTouch = false
+            state = .failed
+            return
+        }
+        state = .began
+        onBegan?(tracker.startLocalY)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard isTrackingTouch, let touch = trackedTouch(in: touches) else { return }
+        switch tracker.moved(windowPoint: touch.location(in: nil)) {
+        case .none:
+            break
+        case .failed:
+            cancelArm()
+            isTrackingTouch = false
+            trackedTouch = nil
+            state = .failed
+        case .dragging(let startY, let translation):
+            if state == .began { state = .changed }
+            onChanged?(startY, translation)
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard isTrackingTouch, let touch = trackedTouch(in: touches) else { return }
+        cancelArm()
+        isTrackingTouch = false
+        trackedTouch = nil
+        let elapsed = CACurrentMediaTime() - touchStartTime
+        switch tracker.ended(windowPoint: touch.location(in: nil), elapsed: elapsed) {
+        case .tap:
+            state = .failed
+            onTap?()
+        case .commit(let startY, let translation):
+            state = .ended
+            onEnded?(startY, translation)
+        case .noop:
+            // armed 后原地松手是 .began → .ended；定时器迟到时仍 .possible → .failed
+            if state == .began || state == .changed {
+                state = .ended
+            } else {
+                state = .failed
+            }
+            onReset?()
+        case .none:
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard isTrackingTouch, trackedTouch(in: touches) != nil else { return }
+        cancelArm()
+        isTrackingTouch = false
+        trackedTouch = nil
+        let wasActive = tracker.cancelled()
+        if wasActive {
+            state = .cancelled
+            onReset?()
+        } else {
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        cancelArm()
+        isTrackingTouch = false
+        trackedTouch = nil
+        tracker.reset()
+    }
+
+    private func cancelArm() {
+        armWorkItem?.cancel()
+        armWorkItem = nil
+    }
+}
+
+/// 覆盖在计划块上的透明 UIKit 手势层：和 SwiftUI 手势相比，它能精确给出
+/// 「阈值到达（.began）」「拖动中（.changed）」「松手/取消」三个时点，
+/// 并通过 delegate 与上层 List 的滚动 pan 共存；长按达标后才锁住外层滚动。
+private struct PlanBlockGestureOverlay: UIViewRepresentable {
+    let onBegan: (CGFloat) -> Void
+    let onChanged: (CGFloat, CGSize) -> Void
+    let onEnded: (CGFloat, CGSize) -> Void
+    let onReset: () -> Void
+    let onTap: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.isUserInteractionEnabled = true
+        view.isAccessibilityElement = false
+        let recognizer = PlanBlockPressDragRecognizer()
+        recognizer.delegate = context.coordinator
+        recognizer.cancelsTouchesInView = false
+        let coordinator = context.coordinator
+        recognizer.onBegan = { [weak coordinator, weak view] startY in
+            guard let coordinator, let view else { return }
+            coordinator.handleBegan(startY, in: view)
+        }
+        recognizer.onChanged = { [weak coordinator] startY, translation in
+            coordinator?.parent.onChanged(startY, translation)
+        }
+        recognizer.onEnded = { [weak coordinator] startY, translation in
+            guard let coordinator else { return }
+            coordinator.unlockScroll()
+            coordinator.parent.onEnded(startY, translation)
+        }
+        recognizer.onReset = { [weak coordinator] in
+            guard let coordinator else { return }
+            coordinator.unlockScroll()
+            coordinator.parent.onReset()
+        }
+        recognizer.onTap = { [weak coordinator] in
+            coordinator?.parent.onTap()
+        }
+        recognizer.canBegin = { [weak coordinator, weak view] in
+            guard let coordinator, let view else { return false }
+            return !coordinator.isEnclosingScrollViewDragging(view)
+        }
+        view.addGestureRecognizer(recognizer)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.tearDown()
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: PlanBlockGestureOverlay
+        private weak var lockedScrollView: UIScrollView?
+        private var didDisableScroll = false
+
+        init(_ parent: PlanBlockGestureOverlay) {
+            self.parent = parent
+        }
+
+        func handleBegan(_ startY: CGFloat, in view: UIView) {
+            lockScroll(from: view)
+            parent.onBegan(startY)
+        }
+
+        func unlockScroll() {
+            if didDisableScroll {
+                lockedScrollView?.isScrollEnabled = true
+            }
+            lockedScrollView = nil
+            didDisableScroll = false
+        }
+
+        func tearDown() {
+            unlockScroll()
+        }
+
+        func isEnclosingScrollViewDragging(_ view: UIView) -> Bool {
+            guard let scroll = enclosingScrollView(of: view) else { return false }
+            return scroll.isDragging || scroll.isDecelerating
+        }
+
+        private func lockScroll(from view: UIView) {
+            guard lockedScrollView == nil, let scroll = enclosingScrollView(of: view) else { return }
+            lockedScrollView = scroll
+            didDisableScroll = scroll.isScrollEnabled
+            if scroll.isScrollEnabled {
+                scroll.isScrollEnabled = false
+            }
+        }
+
+        private func enclosingScrollView(of view: UIView) -> UIScrollView? {
+            var current: UIView? = view
+            while let candidate = current {
+                if let scroll = candidate as? UIScrollView { return scroll }
+                current = candidate.superview
+            }
+            return nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // 长按前不能挡住外层 List 的滚动 pan；阈值到达后 lockScroll 会禁用滚动，
+            // 所以拖动阶段 pan 不会再抢。
+            otherGestureRecognizer is UIPanGestureRecognizer
+                || otherGestureRecognizer.view is UIScrollView
+        }
     }
 }
 

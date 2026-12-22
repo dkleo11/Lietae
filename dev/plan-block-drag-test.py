@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""独立验证：日页时间轴计划块「长按达标高亮后才可拖」。
+"""独立回归：日页时间轴计划块「停住不动到阈值即高亮，然后同次长按可拖」。
 
-不启动模拟器/真机，直接做两层检查：
-1. 源码接线：真实入口 PlanBlockCard.body 仍用 highPriorityGesture 挂 blockDragGesture，
-   且 blockDragGesture 必须是 LongPressGesture → DragGesture(minimumDistance: 0) 的顺序手势；
-   点按入口 onTapGesture 仍然保留。
-2. 行为：从 LT/PlanDayView.swift 原样抽取纯逻辑段（PlanBlockDragSession + PlanBlockDragPolicy），
-   与断言拼成独立 Swift 程序编译运行，验证长按前不产生拖动/高亮、长按后高亮、夹取/吸附口径。
+不启动模拟器/真机（设备交互另验）。两层检查：
+1. 行为：从 LT/PlanDayView.swift 抽取纯逻辑段（PlanBlockDragSession / Policy /
+   PlanBlockGestureTracker），编译成 macOS 命令行程序，逐条断言：
+   - 手指原地不动到阈值（0.4s）即进入 armed（驱动高亮），不依赖任何位移事件；
+   - 未到阈值不高亮；位移超过 10pt 即失败（普通纵滑交给 List）；
+   - armed 后同一次触摸可拖（整块移动 / 底边拉伸），松手吸附；
+   - 长按后原地松手、系统取消均复位高亮与预览且不编辑/不写库；
+   - 短按（<0.4s、抖动 ≤6pt）仍触发编辑。
+2. 接线：PlanBlockCard 的 overlay 指向 UIKit 手势层，阈值到达的 onBegan 直接
+   写入 armed 会话；不再使用 sequenced LongPress→Drag 的 updating（已知在
+   手指不动时不回调）；窗口坐标位移不受块自身跟着移动影响；手势层允许外层
+   滚动 pan 共存、达标后才锁住滚动。
 
 用法：python3 dev/plan-block-drag-test.py
 """
 from __future__ import annotations
 
 import pathlib
-import re
 import subprocess
 import sys
 import tempfile
@@ -41,36 +46,92 @@ def main() -> None:
     text = SOURCE.read_text(encoding="utf-8")
 
     card = extract(text, "private struct PlanBlockCard", "// MARK: - 提醒事项块", "PlanBlockCard")
+    recognizer = extract(
+        text,
+        "private final class PlanBlockPressDragRecognizer",
+        "private struct PlanBlockGestureOverlay",
+        "PlanBlockPressDragRecognizer",
+    )
+    overlay = extract(
+        text,
+        "private struct PlanBlockGestureOverlay",
+        "// MARK: - 计划编辑策略 / 删除",
+        "PlanBlockGestureOverlay",
+    )
 
-    # --- 1. 真实入口与手势接线 ---
-    if ".highPriorityGesture(blockDragGesture)" not in card:
-        fail("PlanBlockCard.body 未通过 highPriorityGesture(blockDragGesture) 挂载真实拖动手势")
-    if ".onTapGesture { onEdit() }" not in card:
-        fail("PlanBlockCard 的点按编辑入口 .onTapGesture { onEdit() } 丢失")
+    # --- 1. 真实入口接线（只做装配检查，行为由下面纯逻辑编译执行验证） ---
+    if "PlanBlockGestureOverlay(" not in card or ".overlay {" not in card:
+        fail("PlanBlockCard 未通过 overlay 挂载 UIKit 手势层")
+    for hook in [
+        "onBegan: handleGestureBegan",
+        "onChanged: handleGestureChanged",
+        "onEnded: handleGestureEnded",
+        "onReset: handleGestureReset",
+        "onTap: onEdit",
+    ]:
+        if hook not in card:
+            fail(f"PlanBlockCard 手势回调接线缺失：{hook}")
+    if "highPriorityGesture" in card or "blockDragGesture" in card:
+        fail("PlanBlockCard 仍在用旧的 SwiftUI 手势入口，需移除")
+    if "@GestureState private var dragSession" in card:
+        fail("dragSession 仍是 @GestureState：UIKit/定时器回调无法写入 armed 高亮")
+    if "blockBackground" not in card or "dragSession.isArmed" not in card:
+        fail("块高亮未绑定 dragSession.isArmed")
+    if "handleGestureBegan" in card:
+        began_body = extract(
+            card,
+            "private func handleGestureBegan",
+            "private func handleGestureChanged",
+            "handleGestureBegan",
+        )
+        if (
+            "longPressSucceeded: true" not in began_body
+            or "dragStartY: nil" not in began_body
+            or "translation: nil" not in began_body
+        ):
+            fail("handleGestureBegan 未在无位移状态直接建立 armed 会话（首帧高亮）")
+    else:
+        fail("PlanBlockCard 缺少 handleGestureBegan")
 
-    gesture = extract(card, "private var blockDragGesture", "private func makeDragSession" if "private func makeDragSession" in card else "}", "blockDragGesture")
-    if "DragGesture(minimumDistance: 2)" in gesture:
-        fail("blockDragGesture 仍是 DragGesture(minimumDistance: 2) 直接起拖：未长按也会抢走 List 纵滑")
-    if "LongPressGesture(" not in gesture:
-        fail("blockDragGesture 缺少 LongPressGesture：未长按普通纵滑仍会被块拖动拦截（复现 #4）")
-    lp = gesture.find("LongPressGesture(")
-    seq = gesture.find(".sequenced(before: DragGesture(minimumDistance: 0))")
-    upd = gesture.find(".updating($dragSession)")
-    if not (0 <= lp < seq < upd):
-        fail("blockDragGesture 顺序不对：必须为 LongPressGesture → sequenced(DragGesture(minimumDistance: 0)) → updating($dragSession)")
-    if "PlanBlockDragPolicy.longPressDuration" not in gesture or "PlanBlockDragPolicy.longPressMaxDistance" not in gesture:
-        fail("LongPressGesture 未使用 PlanBlockDragPolicy 的阈值常量")
-    if "dragSession.isArmed" not in card:
-        fail("块高亮未绑定 dragSession.isArmed（长按达标后才高亮）")
-    if "@GestureState private var dragSession" not in card:
-        fail("缺少 @GestureState dragSession：高亮/拖动状态无法在手势结束或取消时自动清空")
+    # UIKit recognizer：只做生命周期/坐标接线检查；阶段决策在纯 tracker 测试中覆盖
+    for needle in [
+        "tracker.armIfReady(elapsed:",
+        "scheduleArm(after: PlanBlockDragPolicy.longPressDuration)",
+        "DispatchQueue.main.asyncAfter",
+        "state = .began",
+        "onBegan?(tracker.startLocalY)",
+        "state = .ended",
+        "onEnded?(startY, translation)",
+        "state = .cancelled",
+        "onReset?()",
+        "touch.location(in: nil)",
+        "tracker.moved(windowPoint:",
+        "tracker.ended(windowPoint:",
+        "tracker.cancelled()",
+        "canBegin?()",
+        "trackedTouch: UITouch?",
+        "guard !isTrackingTouch else { return }",
+    ]:
+        if needle not in recognizer:
+            fail(f"UIKit 长按识别器缺少关键接线：{needle}")
+
+    for needle in [
+        "shouldRecognizeSimultaneouslyWith",
+        "otherGestureRecognizer is UIPanGestureRecognizer",
+        "scroll.isScrollEnabled = false",
+        "lockedScrollView?.isScrollEnabled = true",
+        "unlockScroll()",
+        "isDragging || scroll.isDecelerating",
+    ]:
+        if needle not in overlay:
+            fail(f"UIKit 手势层缺少滚动共存/锁定接线：{needle}")
 
     # --- 2. 抽取纯逻辑段并用独立 Swift 程序验证行为 ---
     policy = extract(
         text,
         "private struct PlanBlockDragSession",
         "private struct PlanBlockCard",
-        "长按拖动策略段（PlanBlockDragSession/PlanBlockDragPolicy）",
+        "长按拖动策略段（PlanBlockDragSession/Policy/Tracker）",
     )
 
     swift_test = r'''
@@ -90,56 +151,134 @@ func check(_ condition: Bool, _ name: String) {
 }
 func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.0001 }
 
+private func sessionFor(
+    _ tracker: PlanBlockGestureTracker,
+    startY: CGFloat?,
+    translation: CGSize?,
+    startMinute: Int = 60,
+    durationMinutes: Int = 30,
+    baseEndMinute: Int = 90,
+    hourHeight: CGFloat = 54,
+    realHeight: CGFloat = 27
+) -> PlanBlockDragSession {
+    PlanBlockDragPolicy.dragSession(
+        longPressSucceeded: tracker.isArmedOrDragging,
+        dragStartLocationY: startY,
+        translation: translation,
+        startMinute: startMinute,
+        durationMinutes: durationMinutes,
+        baseEndMinute: baseEndMinute,
+        hourHeight: hourHeight,
+        realHeight: realHeight
+    )
+}
+
 func runChecks() {
 let h: CGFloat = 54
 let realHeight: CGFloat = 30.0 / 60 * h   // 27pt
 let base: CGFloat = PlanBlockDragPolicy.baseHeight(realHeight: realHeight)
 check(near(base, 26), "baseHeight = max(26, realHeight - 1.5)")
 
-// 未长按达标：纵滑位移完全被忽略，不高亮、不进入拖动
-let beforeArm = PlanBlockDragPolicy.dragSession(
-    longPressSucceeded: false,
-    dragStartLocationY: 10,
-    translation: CGSize(width: 0, height: 120),
-    startMinute: 60, durationMinutes: 30, baseEndMinute: 90,
-    hourHeight: h, realHeight: realHeight
-)
-check(!beforeArm.isArmed && beforeArm.mode == nil
-      && beforeArm.moveTranslation == 0 && beforeArm.moveMinutes == 0
-      && beforeArm.resizeTranslation == 0 && beforeArm.resizeMinutes == 0,
-      "未长按达标：不高亮、不产生拖动（普通纵滑不被块拦截）")
+// ===== 新核心：原地不动达到阈值就高亮（不需要移动事件） =====
+var hold = PlanBlockGestureTracker()
+check(PlanBlockDragPolicy.longPressDuration == 0.4, "长按阈值 0.4s")
+check(hold.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200)),
+      "touch down 接受按下")
+check(hold.phase == .holding, "按下后处于 holding，未高亮")
+check(!hold.armIfReady(elapsed: 0.39), "未到 0.4s 阈值不 arm")
+check(hold.phase == .holding, "阈值前保持 holding")
+let beforeArm = sessionFor(hold, startY: nil, translation: nil)
+check(!beforeArm.isArmed && beforeArm.mode == nil, "阈值前不高亮、不产生拖动")
 
-// 长按达标但尚未移动：只高亮，不允许位移
-let armed = PlanBlockDragPolicy.dragSession(
-    longPressSucceeded: true,
-    dragStartLocationY: nil,
-    translation: nil,
-    startMinute: 60, durationMinutes: 30, baseEndMinute: 90,
-    hourHeight: h, realHeight: realHeight
-)
-check(armed.isArmed && armed.mode == nil
-      && armed.moveTranslation == 0 && armed.resizeTranslation == 0,
-      "长按达标：高亮进入可拖态，未移动前不改变块位置")
+check(hold.armIfReady(elapsed: 0.4), "手指原地不动到 0.4s 即 arm（无需 moved）")
+check(hold.phase == .armed && hold.isArmedOrDragging, "armed 阶段立即可驱动高亮")
+check(near(hold.translation.width, 0) && near(hold.translation.height, 0), "原地 arm 位移为零")
+let armedForHighlight = sessionFor(hold, startY: nil, translation: nil)
+check(armedForHighlight.isArmed && armedForHighlight.mode == nil
+      && armedForHighlight.moveTranslation == 0 && armedForHighlight.resizeTranslation == 0,
+      "阈值到达只出高亮、不改块位置（首帧可见高亮）")
 
-// 结束/取消：默认会话即全部清空（SwiftUI @GestureState 自动复位到该值）
-let cleared = PlanBlockDragSession()
-check(!cleared.isArmed && cleared.mode == nil
-      && cleared.moveTranslation == 0 && cleared.moveMinutes == 0
-      && cleared.resizeTranslation == 0 && cleared.resizeMinutes == 0,
-      "结束或取消：会话复位后高亮与拖动预览全部清零")
-
-// 长按后整块移动：夹取到 [0, 1440 - duration]，按 5 分钟吸附
-let moveDown = PlanBlockDragPolicy.dragSession(
-    longPressSucceeded: true,
-    dragStartLocationY: 5,
-    translation: CGSize(width: 0, height: 20),
-    startMinute: 60, durationMinutes: 30, baseEndMinute: 90,
-    hourHeight: h, realHeight: realHeight
-)
+// ===== armed 后同一次触摸继续拖 =====
+var drag = hold
+let moveResult = drag.moved(windowPoint: CGPoint(x: 100, y: 220))
+check(moveResult == .dragging(startLocalY: 5, translation: CGSize(width: 0, height: 20)),
+      "同一次触摸 arm 后移动 → dragging，窗口位移 20pt")
+let moveDown = sessionFor(drag, startY: 5, translation: CGSize(width: 0, height: 20))
 check(moveDown.isArmed && moveDown.mode == .move, "长按达标后块中部拖动 = 整块移动")
 check(near(moveDown.moveTranslation, 20) && moveDown.moveMinutes == 20,
-      "整块上移 20pt = 20 分钟预览（向下拖动）")
+      "整块下移 20pt = 20 分钟预览（向下拖动）")
+let endDrag = drag.ended(windowPoint: CGPoint(x: 100, y: 220), elapsed: 1.0)
+check(endDrag == .commit(startLocalY: 5, translation: CGSize(width: 0, height: 20)),
+      "松手返回提交会话（同次长按拖动有效）")
+check(drag.phase == .idle, "提交后阶段复位")
+let resetSession = sessionFor(drag, startY: 5, translation: CGSize(width: 0, height: 20))
+check(!resetSession.isArmed && resetSession.mode == nil, "复位后高亮/预览清空")
 
+// ===== 长按原地松手：复位、不编辑、不提交 =====
+var armOnly = PlanBlockGestureTracker()
+_ = armOnly.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+_ = armOnly.armIfReady(elapsed: 0.4)
+let armRelease = armOnly.ended(windowPoint: CGPoint(x: 100, y: 200), elapsed: 0.8)
+check(armRelease == .noop, "长按达标后原地松手 = noop（不当作轻点编辑）")
+check(armOnly.phase == .idle, "原地松手后阶段复位")
+
+// 定时器被主线程卡住、松手时已超过阈值但没 arm：也不能误触编辑
+var slowTimer = PlanBlockGestureTracker()
+_ = slowTimer.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+let slowEnd = slowTimer.ended(windowPoint: CGPoint(x: 100, y: 200), elapsed: 0.6)
+check(slowEnd == .noop, "按住超过阈值但定时器迟到：松手不当作 tap")
+
+// ===== 取消恢复 =====
+var cancelDragging = PlanBlockGestureTracker()
+_ = cancelDragging.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+_ = cancelDragging.armIfReady(elapsed: 0.4)
+_ = cancelDragging.moved(windowPoint: CGPoint(x: 100, y: 230))
+check(cancelDragging.cancelled(), "拖动中被系统取消：需要复位")
+check(cancelDragging.phase == .idle && !cancelDragging.isArmedOrDragging, "取消后高亮/预览复位")
+var cancelArmed = PlanBlockGestureTracker()
+_ = cancelArmed.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+_ = cancelArmed.armIfReady(elapsed: 0.4)
+check(cancelArmed.cancelled(), "仅 arm 未拖时取消也需要复位")
+var cancelHolding = PlanBlockGestureTracker()
+_ = cancelHolding.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+check(!cancelHolding.cancelled(), "尚未 arm 时取消无需清高亮")
+
+// ===== 普通纵滑：阈值前移出 10pt 就失败，交还 List 滚动 =====
+var scroll = PlanBlockGestureTracker()
+_ = scroll.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+let scrollMove = scroll.moved(windowPoint: CGPoint(x: 100, y: 211))
+check(scrollMove == .failed, "阈值前纵移 11pt（>10）立即失败")
+check(scroll.phase == .failed, "失败后不再争抢滚动")
+check(!scroll.armIfReady(elapsed: 0.5), "失败后时间到也不会误 arm 高亮")
+let scrollSession = sessionFor(scroll, startY: 5, translation: CGSize(width: 0, height: 120))
+check(!scrollSession.isArmed && scrollSession.mode == nil, "纵滑不产生任何块拖动")
+
+var jitter = PlanBlockGestureTracker()
+_ = jitter.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+check(jitter.moved(windowPoint: CGPoint(x: 100, y: 209)) == .none, "阈值前 9pt 抖动仍可继续长按")
+check(jitter.armIfReady(elapsed: 0.4), "抖动在容差内，阈值到达仍 arm")
+
+var diagonal = PlanBlockGestureTracker()
+_ = diagonal.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+check(diagonal.moved(windowPoint: CGPoint(x: 108, y: 208)) == .failed,
+      "阈值前斜向位移按欧氏距离 >10 失败")
+
+// ===== 短按编辑仍可用 =====
+var tap = PlanBlockGestureTracker()
+_ = tap.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+let tapEnd = tap.ended(windowPoint: CGPoint(x: 102, y: 201), elapsed: 0.2)
+check(tapEnd == .tap, "短按（<0.4s，抖动 2pt）仍触发编辑")
+check(tap.phase == .idle, "tap 后复位")
+var tapJitter = PlanBlockGestureTracker()
+_ = tapJitter.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+let tapJitterEnd = tapJitter.ended(windowPoint: CGPoint(x: 107, y: 200), elapsed: 0.15)
+check(tapJitterEnd == .noop, "短按抖动超过 6pt 不算编辑（不误触 sheet）")
+var boundaryTap = PlanBlockGestureTracker()
+_ = boundaryTap.began(localPoint: CGPoint(x: 12, y: 5), windowPoint: CGPoint(x: 100, y: 200))
+check(boundaryTap.ended(windowPoint: CGPoint(x: 106, y: 200), elapsed: 0.2) == .tap,
+      "短按抖动边界 =6pt 仍按编辑处理")
+
+// ===== 长按后整块 / 底边拉伸夹取与吸附（沿用原口径） =====
 let moveClampLow = PlanBlockDragPolicy.dragSession(
     longPressSucceeded: true,
     dragStartLocationY: 5,
@@ -160,7 +299,6 @@ let moveClampHigh = PlanBlockDragPolicy.dragSession(
 check(near(moveClampHigh.moveTranslation, 1215) && moveClampHigh.moveMinutes == 1350,
       "整块移动上界：不能跨过 24:00")
 
-// 长按后拖底边：改时长，夹取到 [最小 15 分钟 / 不小于 5 分钟, 1440]
 let resizeUp = PlanBlockDragPolicy.dragSession(
     longPressSucceeded: true,
     dragStartLocationY: 25,
@@ -192,17 +330,28 @@ let resizeClampHigh = PlanBlockDragPolicy.dragSession(
 check(near(resizeClampHigh.resizeTranslation, 1215) && resizeClampHigh.resizeMinutes == 1350,
       "改时长上界 24:00")
 
-// 命中边界：等于 base - 12 仍算整块移动，超过才算底边改时长
 check(PlanBlockDragPolicy.mode(startLocationY: base - 12, baseHeight: base) == .move,
       "底边命中边界（等于 12pt 内）不误判为拉伸")
 check(PlanBlockDragPolicy.mode(startLocationY: base - 11.9, baseHeight: base) == .resize,
       "底边命中区（> base-12）判定为拉伸")
 
+// 未长按达标（直接拖）仍被完全拦住（策略层兜底）
+let beforeArmDrag = PlanBlockDragPolicy.dragSession(
+    longPressSucceeded: false,
+    dragStartLocationY: 5,
+    translation: CGSize(width: 0, height: 120),
+    startMinute: 60, durationMinutes: 30, baseEndMinute: 90,
+    hourHeight: h, realHeight: realHeight
+)
+check(!beforeArmDrag.isArmed && beforeArmDrag.mode == nil
+      && beforeArmDrag.moveTranslation == 0,
+      "未长按达标：即使传入位移也不高亮、不拖动")
+
 if failed > 0 {
     print("[FAIL] 共 \(failed) 条断言失败")
     exit(1)
 }
-print("[PASS] 长按拖动策略全部断言通过")
+print("[PASS] 原地长按高亮 / 同次拖动 / 松手取消恢复 / 纵滑 / 短按全部断言通过")
 }
 
 runChecks()
@@ -230,8 +379,8 @@ if failed > 0 {
         if run.returncode != 0:
             sys.exit(run.returncode)
 
-    print("[PASS] 源码接线检查通过：真实入口 highPriorityGesture(blockDragGesture) / LongPress → Drag / onTapGesture 保留")
-    print("[PASS] PlanBlockCard 长按拖动独立验证通过")
+    print("[PASS] 代码装配检查通过：UIKit 识别器 .began 直接驱动 armed / overlay 回调齐全 / 滚动共存接线存在")
+    print("[PASS] PlanBlockCard 长按高亮与拖动逻辑独立验证通过（非设备回归）")
 
 
 if __name__ == "__main__":
