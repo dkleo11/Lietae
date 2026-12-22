@@ -393,7 +393,7 @@ struct PlanDayView: View {
             }
             .textCase(nil)
         } footer: {
-            Text("左侧为计划块，可拖动调整时间；右侧细线为当天的实况记录，按分类着色。记录的新增与修改请到「时间线」页。黄色块为当天指定时刻的提醒事项。")
+            Text("左侧为计划块，长按高亮后可拖动调整时间；右侧细线为当天的实况记录，按分类着色。记录的新增与修改请到「时间线」页。黄色块为当天指定时刻的提醒事项。")
         }
         .id("timeline")
     }
@@ -937,7 +937,95 @@ struct DayTimelineBoard: View {
     }
 }
 
-// MARK: - 单个计划块（点击编辑、拖动整块、拖底边改时长）
+// MARK: - 单个计划块（点击编辑、长按高亮后拖动整块或拖底边改时长）
+
+/// 计划块「长按达标后才能拖」的纯逻辑策略。
+/// SwiftUI 手势层只用 `LongPressGesture.sequenced(before: DragGesture)` 驱动阶段，
+/// 阈值、命中与夹取吸附口径集中放在这里，便于独立测试直接抽取验证。
+private struct PlanBlockDragSession: Equatable {
+    /// 长按已持续到阈值：驱动块高亮，也是进入拖动的唯一门禁
+    var isArmed = false
+    /// 本次拖动是整块移动还是改时长（长按达标后按按下位置确定，拖动中不变）
+    var mode: PlanBlockDragMode?
+    /// 整块拖动中的连续位移预览（点）：拖动跟手，松手才按 5 分钟吸附写库
+    var moveTranslation: CGFloat = 0
+    /// 整块拖动按 5 分钟吸附的增量（分钟），用于块内时间文字与松手换算
+    var moveMinutes = 0
+    /// 拖底边改时长的连续高度预览（点）
+    var resizeTranslation: CGFloat = 0
+    /// 拖底边按 5 分钟吸附的增量（分钟）
+    var resizeMinutes = 0
+}
+
+private enum PlanBlockDragMode: Equatable {
+    case move
+    case resize
+}
+
+private enum PlanBlockDragPolicy {
+    /// 长按达标阈值：到期前手势不产生任何位移，普通纵滑仍由外层 List 滚动接管
+    static let longPressDuration: TimeInterval = 0.4
+    /// 长按允许的手指抖动半径；超过即长按失败、交还 List 滚动
+    static let longPressMaxDistance: CGFloat = 10
+    /// 块底 12pt 内按下 = 拉伸，其余 = 整块移动
+    static let resizeEdgeHeight: CGFloat = 12
+    static let snapMinutes = 5
+    static let minBlockHeight: CGFloat = 26
+
+    /// 按下瞬间的块高（无拖动预览），与 previewHeight 的基准口径一致
+    static func baseHeight(realHeight: CGFloat) -> CGFloat {
+        max(minBlockHeight, realHeight - 1.5)
+    }
+
+    /// 块底 12pt 内按下 = 拉伸，其余 = 整块移动
+    static func mode(startLocationY: CGFloat, baseHeight: CGFloat) -> PlanBlockDragMode {
+        startLocationY > baseHeight - resizeEdgeHeight ? .resize : .move
+    }
+
+    /// 按 5 分钟吸附：位移（点）→ 分钟增量
+    static func snappedMinutes(translation: CGFloat, hourHeight: CGFloat) -> Int {
+        guard hourHeight > 0 else { return 0 }
+        return Int((translation / hourHeight * 60 / CGFloat(snapMinutes)).rounded()) * snapMinutes
+    }
+
+    /// 由手势阶段生成会话：
+    /// - 长按未达标：返回空会话（不高亮、不产生任何位移）；
+    /// - 长按达标但尚未移动：仅 isArmed = true（高亮、等待拖动）；
+    /// - 长按达标后的拖动：按按下位置确定整块移动/底边拉伸并夹取、吸附。
+    static func dragSession(
+        longPressSucceeded: Bool,
+        dragStartLocationY: CGFloat?,
+        translation: CGSize?,
+        startMinute: Int,
+        durationMinutes: Int,
+        baseEndMinute: Int,
+        hourHeight: CGFloat,
+        realHeight: CGFloat
+    ) -> PlanBlockDragSession {
+        guard longPressSucceeded else { return PlanBlockDragSession() }
+        var session = PlanBlockDragSession()
+        session.isArmed = true
+        guard let startY = dragStartLocationY, let translation else { return session }
+        let mode = mode(startLocationY: startY, baseHeight: baseHeight(realHeight: realHeight))
+        session.mode = mode
+        switch mode {
+        case .move:
+            let lowerPoint = -CGFloat(startMinute) / 60 * hourHeight
+            let upperPoint = CGFloat(max(0, 1440 - durationMinutes - startMinute)) / 60 * hourHeight
+            let clamped = max(lowerPoint, min(upperPoint, translation.height))
+            session.moveTranslation = clamped
+            session.moveMinutes = snappedMinutes(translation: clamped, hourHeight: hourHeight)
+        case .resize:
+            let upperPoint = CGFloat(max(0, 1440 - baseEndMinute)) / 60 * hourHeight
+            let lowerMinute = durationMinutes >= 15 ? 15 - durationMinutes : 0
+            let lowerPoint = CGFloat(lowerMinute) / 60 * hourHeight
+            let clamped = max(lowerPoint, min(upperPoint, translation.height))
+            session.resizeTranslation = clamped
+            session.resizeMinutes = snappedMinutes(translation: clamped, hourHeight: hourHeight)
+        }
+        return session
+    }
+}
 
 private struct PlanBlockCard: View {
     @Environment(\.managedObjectContext) private var context
@@ -952,16 +1040,18 @@ private struct PlanBlockCard: View {
     let hourHeight: CGFloat
     let onEdit: () -> Void
 
+    /// 长按达标后的手势会话：@GestureState 在手势结束或取消时自动复位成默认值，
+    /// 高亮（isArmed）与拖动预览因此不会残留（不需要在 onEnded 里手动清）
+    @GestureState private var dragSession = PlanBlockDragSession()
+
     /// 整块拖动中的连续位移预览（点）：拖动跟手，松手才按 5 分钟吸附写库
-    @State private var moveTranslation: CGFloat = 0
+    private var moveTranslation: CGFloat { dragSession.moveTranslation }
     /// 拖动中按 5 分钟吸附的增量（分钟），用于块内时间文字与松手换算
-    @State private var moveMinutes = 0
+    private var moveMinutes: Int { dragSession.moveMinutes }
     /// 拖底边改时长的连续高度预览（点）
-    @State private var resizeTranslation: CGFloat = 0
+    private var resizeTranslation: CGFloat { dragSession.resizeTranslation }
     /// 拖底边按 5 分钟吸附的增量（分钟）
-    @State private var resizeMinutes = 0
-    /// 本次拖动是整块移动还是改时长（按下时按位置决定，拖动中不变）
-    @State private var dragMode: DragMode?
+    private var resizeMinutes: Int { dragSession.resizeMinutes }
 
     private var startMinute: Int {
         max(0, min(1435, item.startMinuteResolved))
@@ -1014,17 +1104,22 @@ private struct PlanBlockCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .opacity(item.isDone ? 0.6 : 1)
-            // 块内竖直拖动必须压过外层 List 的滚动手势（minimumDistance 2）。
-            // 移动与拉伸合并成同一个高优先手势：外层 highPriorityGesture 会压过 overlay 子视图里的手势，
-            // 分成两个会互相抢——底边拉伸实际触发整块移动，改时长变成改开始时间。
+            .scaleEffect(dragSession.isArmed ? 1.04 : 1)
+            .animation(.easeOut(duration: 0.12), value: dragSession.isArmed)
+            // 未长按达标前只让 LongPressGesture 等待：手指一纵滑就被判失败、交还外层 List 滚动。
+            // 长按达标后手势进入 DragGesture 阶段，再由 highPriorityGesture 压过 List 滚动接管拖动。
+            // 移动与拉伸合并在同一个手势里：分成两个会互相抢——底边拉伸会变成整块移动。
             .highPriorityGesture(blockDragGesture)
             .onTapGesture { onEdit() }
+            .onChange(of: dragSession.isArmed) { _, armed in
+                if armed { Haptics.light() }
+            }
             .offset(x: originX + CGFloat(lane) * laneWidth,
                     y: baseY + moveTranslation)
-            .zIndex(moveTranslation != 0 || resizeTranslation != 0 ? 100 : Double(lane))
+            .zIndex(dragSession.isArmed || moveTranslation != 0 || resizeTranslation != 0 ? 100 : Double(lane))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.text)，\(Fmt.minuteRange(previewStart, previewEnd))")
-            .accessibilityHint("轻点编辑，拖动调整时间，拖底边调整时长")
+            .accessibilityHint("轻点编辑，长按后拖动调整时间，拖底边调整时长")
     }
 
     @ViewBuilder
@@ -1048,88 +1143,105 @@ private struct PlanBlockCard: View {
     }
 
     private var blockBackground: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(item.isDone ? Color.secondary.opacity(0.10) : Color.accentColor.opacity(0.14))
+        let armed = dragSession.isArmed
+        return RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(
+                item.isDone
+                    ? Color.secondary.opacity(armed ? 0.30 : 0.10)
+                    : Color.accentColor.opacity(armed ? 0.36 : 0.14)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        item.isDone ? Color.secondary.opacity(0.22) : Color.accentColor.opacity(0.30),
-                        lineWidth: 0.8
+                        item.isDone
+                            ? Color.secondary.opacity(armed ? 0.95 : 0.22)
+                            : Color.accentColor.opacity(armed ? 1.0 : 0.30),
+                        lineWidth: armed ? 2 : 0.8
                     )
             )
+            .shadow(color: armed ? Color.accentColor.opacity(0.45) : .clear,
+                    radius: armed ? 6 : 0)
     }
 
     // MARK: 手势
 
-    private enum DragMode { case move, resize }
-
-    /// 块内竖直拖动必须压过外层 List 的滚动手势（minimumDistance 2）。
-    /// 移动与拉伸合并成一个高优先手势：外层 highPriorityGesture 会压过 overlay 子视图里的手势，
-    /// 分成两个会互相抢——底边拉伸实际触发整块移动，改时长变成改开始时间。
+    /// 长按达标后才允许拖动（#4）：
+    /// 1. 未长按 / 普通纵滑：LongPressGesture 在手指移出容差或提前松手时失败，不产生任何拖动，
+    ///    外层 List 照常滚动；
+    /// 2. 长按持续到阈值：`.first(true)` → isArmed，块高亮并给一次轻触反馈；
+    /// 3. 随后手指移动：`DragGesture(minimumDistance: 0)` 阶段更新位移预览（hit-test 决定整块/底边）；
+    /// 4. 松手：onEnded 按最终位移吸附写库；取消/结束由 @GestureState 自动复位，高亮与预览清零。
     private var blockDragGesture: some Gesture {
-        DragGesture(minimumDistance: 2)
-            .onChanged { value in
-                if dragMode == nil {
-                    // 块底 12pt 内按下 = 拉伸，其余 = 整块移动
-                    dragMode = value.startLocation.y > previewHeight - 12 ? .resize : .move
-                }
-                switch dragMode {
-                case .move:
-                    let lowerPoint = -CGFloat(startMinute) / 60 * hourHeight
-                    let upperPoint = CGFloat(max(0, 1440 - durationMinutes - startMinute)) / 60 * hourHeight
-                    let clamped = max(lowerPoint, min(upperPoint, value.translation.height))
-                    moveTranslation = clamped
-                    moveMinutes = Int((clamped / hourHeight * 60 / 5).rounded()) * 5
-                    resizeTranslation = 0
-                    resizeMinutes = 0
-                case .resize:
-                    let upperPoint = CGFloat(max(0, 1440 - baseEndMinute)) / 60 * hourHeight
-                    let lowerMinute = durationMinutes >= 15 ? 15 - durationMinutes : 0
-                    let lowerPoint = CGFloat(lowerMinute) / 60 * hourHeight
-                    let clamped = max(lowerPoint, min(upperPoint, value.translation.height))
-                    resizeTranslation = clamped
-                    resizeMinutes = Int((clamped / hourHeight * 60 / 5).rounded()) * 5
-                    moveTranslation = 0
-                    moveMinutes = 0
-                case nil:
-                    break
-                }
+        LongPressGesture(
+            minimumDuration: PlanBlockDragPolicy.longPressDuration,
+            maximumDistance: PlanBlockDragPolicy.longPressMaxDistance
+        )
+        .sequenced(before: DragGesture(minimumDistance: 0))
+        .updating($dragSession) { value, state, _ in
+            switch value {
+            case .first(let longPressSucceeded):
+                state = makeDragSession(
+                    longPressSucceeded: longPressSucceeded,
+                    dragStartY: nil,
+                    translation: nil
+                )
+            case .second(let longPressSucceeded, let drag):
+                state = makeDragSession(
+                    longPressSucceeded: longPressSucceeded,
+                    dragStartY: drag?.startLocation.y,
+                    translation: drag?.translation
+                )
             }
-            .onEnded { value in
-                let mode = dragMode
-                let shift = moveMinutes
-                let delta = resizeMinutes
-                // 手指抖动（≥2pt 但 <6pt）会先被高优先拖动识别、把 TapGesture 取消掉：
-                // 这种位移按点击处理，否则用户会觉得「点不开块」
-                let tapLike = abs(value.translation.height) < 6 && abs(value.translation.width) < 6
-                moveTranslation = 0
-                moveMinutes = 0
-                resizeTranslation = 0
-                resizeMinutes = 0
-                dragMode = nil
-                if tapLike {
-                    onEdit()
-                    return
-                }
-                // 云同步可能已删除这条计划：对象脱离 context 后写入会被静默丢弃
-                guard item.managedObjectContext != nil else { return }
-                switch mode {
-                case .move:
-                    guard shift != 0 else { return }
-                    let newStart = max(0, min(1440 - durationMinutes, startMinute + shift))
-                    item.setSchedule(startMinute: newStart, endMinute: newStart + durationMinutes)
-                    LTData.save(context)
-                    Haptics.light()
-                case .resize:
-                    guard delta != 0 else { return }
-                    let newEnd = max(startMinute + 15, min(1440, baseEndMinute + delta))
-                    item.setSchedule(startMinute: startMinute, endMinute: newEnd)
-                    LTData.save(context)
-                    Haptics.light()
-                case nil:
-                    break
-                }
-            }
+        }
+        .onEnded { value in
+            // 只有长按达标并真正进入拖动才提交；长按后原地松手/取消不误触编辑也不写库
+            guard case .second(true, let drag?) = value else { return }
+            let session = makeDragSession(
+                longPressSucceeded: true,
+                dragStartY: drag.startLocation.y,
+                translation: drag.translation
+            )
+            commitDrag(session)
+        }
+    }
+
+    private func makeDragSession(
+        longPressSucceeded: Bool,
+        dragStartY: CGFloat?,
+        translation: CGSize?
+    ) -> PlanBlockDragSession {
+        PlanBlockDragPolicy.dragSession(
+            longPressSucceeded: longPressSucceeded,
+            dragStartLocationY: dragStartY,
+            translation: translation,
+            startMinute: startMinute,
+            durationMinutes: durationMinutes,
+            baseEndMinute: baseEndMinute,
+            hourHeight: hourHeight,
+            realHeight: realHeight
+        )
+    }
+
+    private func commitDrag(_ session: PlanBlockDragSession) {
+        guard let mode = session.mode else { return }
+        // 云同步可能已删除这条计划：对象脱离 context 后写入会被静默丢弃
+        guard item.managedObjectContext != nil else { return }
+        switch mode {
+        case .move:
+            let shift = session.moveMinutes
+            guard shift != 0 else { return }
+            let newStart = max(0, min(1440 - durationMinutes, startMinute + shift))
+            item.setSchedule(startMinute: newStart, endMinute: newStart + durationMinutes)
+            LTData.save(context)
+            Haptics.light()
+        case .resize:
+            let delta = session.resizeMinutes
+            guard delta != 0 else { return }
+            let newEnd = max(startMinute + 15, min(1440, baseEndMinute + delta))
+            item.setSchedule(startMinute: startMinute, endMinute: newEnd)
+            LTData.save(context)
+            Haptics.light()
+        }
     }
 }
 
