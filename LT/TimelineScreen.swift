@@ -1,6 +1,89 @@
 import CoreData
 import SwiftUI
 
+// >>> TimelineTodoDayFilter
+/// 时间线某一日待办卡的筛选与分页（纯数据逻辑，不依赖 SwiftUI，方便独立单测）。
+/// 归属先按「当前显示日」决定：一次性看 dueDate；循环今天看本轮/结束态，历史/未来按周期序列。
+/// 是否完成也按「显示日那一轮」算（TodoItem.isDone(on:)）：
+///   - 一次性：isDone；
+///   - 循环：今天看 doneThisRound，其它日期看 lastDoneDate 是否落在显示日；
+/// 不能拿全局 isDone 一刀切——循环的 isDone 还兼作「本轮已撤销」标记，
+/// 且今天这一轮完成不应该把明天/下一轮的循环待办一起藏掉。
+enum TimelineTodoDayFilter {
+    /// 当前显示日的全部待办（含已完成，供卡头 done/total 进度计数），按有效截止时刻排序。
+    static func dayTodos(_ allTodos: [TodoItem], on d: Date) -> [TodoItem] {
+        let today = LTData.isSameDay(d, Date())
+        let past = !today && d < LTData.startOfDay(Date())
+        let dayEnd = LTData.addDays(d, 1)
+        let list = allTodos.filter { t in
+            if t.repeatRule == nil {
+                guard let due = t.dueDate else { return false }
+                return LTData.isSameDay(due, d)
+            }
+            if today {
+                // 今天：本轮已勾的仍归入当天（卡头进度用，展示前由 pending 排掉）；
+                // 已越过循环结束日的不再出现
+                if t.doneThisRound { return true }
+                // 例外：撤销了最后一轮（isSkipAfterEnd）——没有下一轮可画，但这一轮仍没补勾；
+                // 不保留就会从三区、今日卡一起消失且再也勾不回来（审查 P1-3）
+                if t.isRepeatEnded { return t.isSkipAfterEnd }
+                guard let next = t.nextDueDate else { return false }
+                return next <= dayEnd
+            }
+            if past {
+                // 历史日：只显示当天勾过的那一轮（只存最近一次完成时刻，更早的无法回溯）
+                return t.isDone(on: d)
+            }
+            // 未来日：按周期序列推算，哪天有一轮就画在哪天（12.4 起每 3 天 → 12.7 也出现）
+            return t.repeatOccurrence(on: d) != nil
+        }
+        return list.sorted { a, b in
+            let ea = effectiveDue(a, day: d), eb = effectiveDue(b, day: d)
+            // 带具体时刻的在前（按时刻正序）；无时刻的按创建先后排后
+            if ea.0 != eb.0 { return ea.0 }
+            if ea.0 { return ea.1 < eb.1 }
+            return (a.createdAt ?? .distantPast) < (b.createdAt ?? .distantPast)
+        }
+    }
+
+    /// 待办卡实际展示的待办：排除已完成（按显示日与循环发生次判断）。
+    /// 已完成不占 8 条展示上限，也不计入「还有 N 条」。
+    static func pending(_ dayTodos: [TodoItem], on d: Date) -> [TodoItem] {
+        dayTodos.filter { !$0.isDone(on: d) }
+    }
+
+    /// 待办卡 8 条展示上限与「还有 N 条」计数（传入的已是未完成列表）。
+    static func page(_ pending: [TodoItem], limit: Int = 8) -> (visible: [TodoItem], remaining: Int) {
+        let visible = Array(pending.prefix(limit))
+        return (visible, pending.count - visible.count)
+    }
+
+    /// 有效截止（是否带时刻, 时刻）：一次性看 dueDate；循环看当天那一轮，没有则看本轮 nextDueDate
+    static func effectiveDue(_ t: TodoItem, day: Date) -> (Bool, Date) {
+        if t.repeatRule != nil {
+            // 撤销了最后一轮：没有「下一轮」可画；今日卡只保留这条待补勾，不显示时刻
+            if t.isSkipAfterEnd, LTData.isSameDay(day, Date()) {
+                return (false, t.createdAt ?? .distantPast)
+            }
+            // 本轮被撤销过：今天卡里该画的是「下一轮」的时刻，
+            // 不能退回 repeatOccurrence 算出的、刚被撤销的那一轮（会显示成过去时间）
+            if t.skippedThisRound, LTData.isSameDay(day, Date()), let next = t.nextDueDate {
+                return (next != LTData.startOfDay(next), next)
+            }
+            let due = t.repeatOccurrence(on: day) ?? t.effectiveDue
+            if let due {
+                return (due != LTData.startOfDay(due), due)
+            }
+            return (false, t.createdAt ?? .distantPast)
+        }
+        if let due = t.effectiveDue {
+            return (due != LTData.startOfDay(due), due)
+        }
+        return (false, t.createdAt ?? .distantPast)
+    }
+}
+// <<< TimelineTodoDayFilter
+
 struct TimelineScreen: View {
     @Environment(\.managedObjectContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -75,67 +158,6 @@ struct TimelineScreen: View {
 
     private var running: TimeEvent? {
         runningEvents.first
-    }
-
-    /// 当日待办：当天截止的待办（含循环待办当天该做的，勾过的也显示算进度）；
-    /// 按有效截止时刻正序：一次性看 dueDate，循环看当天那一轮（原 dueDate 日期是旧的，
-    /// 直接拿它排序会把旧日期+17:00 排到今天+16:00 前面，与徽标显示对不上）
-    private func dayTodos(_ d: Date) -> [TodoItem] {
-        let today = isToday(d)
-        let past = !today && d < LTData.startOfDay(Date())
-        let dayEnd = LTData.addDays(d, 1)
-        let list = allTodos.filter { t in
-            if t.repeatRule == nil {
-                guard let due = t.dueDate else { return false }
-                return LTData.isSameDay(due, d)
-            }
-            if today {
-                // 今天：本轮已勾的保留完成态算进度；已越过循环结束日的不再出现
-                if t.doneThisRound { return true }
-                // 例外：撤销了最后一轮（isSkipAfterEnd）——没有下一轮可画，但这一轮仍没补勾；
-                // 不保留就会从三区、今日卡一起消失且再也勾不回来（审查 P1-3）
-                if t.isRepeatEnded { return t.isSkipAfterEnd }
-                guard let next = t.nextDueDate else { return false }
-                return next <= dayEnd
-            }
-            if past {
-                // 历史日：只显示当天勾过的那一轮（只存最近一次完成时刻，更早的无法回溯）
-                return t.isDone(on: d)
-            }
-            // 未来日：按周期序列推算，哪天有一轮就画在哪天（12.4 起每 3 天 → 12.7 也出现）
-            return t.repeatOccurrence(on: d) != nil
-        }
-        return list.sorted { a, b in
-            let ea = effectiveDue(a, day: d), eb = effectiveDue(b, day: d)
-            // 带具体时刻的在前（按时刻正序）；无时刻的按创建先后排后
-            if ea.0 != eb.0 { return ea.0 }
-            if ea.0 { return ea.1 < eb.1 }
-            return (a.createdAt ?? .distantPast) < (b.createdAt ?? .distantPast)
-        }
-    }
-
-    /// 有效截止（是否带时刻, 时刻）：一次性看 dueDate；循环看当天那一轮，没有则看本轮 nextDueDate
-    private func effectiveDue(_ t: TodoItem, day: Date) -> (Bool, Date) {
-        if t.repeatRule != nil {
-            // 撤销了最后一轮：没有「下一轮」可画；今日卡只保留这条待补勾，不显示时刻
-            if t.isSkipAfterEnd, isToday(day) {
-                return (false, t.createdAt ?? .distantPast)
-            }
-            // 本轮被撤销过：今天卡里该画的是「下一轮」的时刻，
-            // 不能退回 repeatOccurrence 算出的、刚被撤销的那一轮（会显示成过去时间）
-            if t.skippedThisRound, isToday(day), let next = t.nextDueDate {
-                return (next != LTData.startOfDay(next), next)
-            }
-            let due = t.repeatOccurrence(on: day) ?? t.effectiveDue
-            if let due {
-                return (due != LTData.startOfDay(due), due)
-            }
-            return (false, t.createdAt ?? .distantPast)
-        }
-        if let due = t.effectiveDue {
-            return (due != LTData.startOfDay(due), due)
-        }
-        return (false, t.createdAt ?? .distantPast)
     }
 
     private func isToday(_ d: Date) -> Bool { LTData.isSameDay(d, Date()) }
@@ -440,13 +462,15 @@ struct TimelineScreen: View {
     /// 当天截止的待办 + 完成进度（点行切换完成状态；非今天的日卡只读，长按可编辑）。
     /// 空日期也保留标题行：右上角 + 用于在当前选中日新增一条待办。
     private func dayTodoCard(_ d: Date) -> some View {
-        let todos = dayTodos(d)
+        let all = TimelineTodoDayFilter.dayTodos(Array(allTodos), on: d)
+        let todos = TimelineTodoDayFilter.pending(all, on: d)
         let today = isToday(d)
         // 同计划卡：点击勾选发生在 TodoRow/本视图手势里，先读一次 Tick 建立依赖重数
         let _ = cardCountTick
-        let done = todos.filter { $0.isDone(on: d) }.count
-        let visible = Array(todos.prefix(8))
-        let remaining = todos.count - visible.count
+        let done = all.filter { $0.isDone(on: d) }.count
+        let page = TimelineTodoDayFilter.page(todos)
+        let visible = page.visible
+        let remaining = page.remaining
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(today ? "今日待办" : "当日待办")
@@ -454,8 +478,8 @@ struct TimelineScreen: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 // 计数只在有数据时显示；空日期的 0/0 由下方空态提示表达
-                if !todos.isEmpty {
-                    Text("\(done)/\(todos.count)")
+                if !all.isEmpty {
+                    Text("\(done)/\(all.count)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -473,7 +497,7 @@ struct TimelineScreen: View {
                 .accessibilityLabel("新增待办")
             }
             if todos.isEmpty {
-                Text("暂无待办，点 + 添加")
+                Text(all.isEmpty ? "暂无待办，点 + 添加" : "已全部完成")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
