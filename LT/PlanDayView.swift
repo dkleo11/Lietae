@@ -638,6 +638,9 @@ struct DayTimelineBoard: View {
     let onEditPlan: (PlanItem) -> Void
     let onEditTodo: (TodoItem) -> Void
 
+    /// 单点计划拖动预览到的分钟：驱动左侧时间轴显示移动到的 HH:mm
+    @State private var singlePointPreviewMinute: Int?
+
     private var nowMinute: Int {
         let comps = LTData.iso.dateComponents([.hour, .minute], from: now)
         return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
@@ -651,6 +654,7 @@ struct DayTimelineBoard: View {
             ZStack(alignment: .topLeading) {
                 hourGrid(m)
                 hourLabels()
+                singlePointTimeHint(m)
                 columnDivider(m)
                 if spans.isEmpty {
                     recordEmptyState(m)
@@ -692,6 +696,32 @@ struct DayTimelineBoard: View {
                 )
                 .frame(width: BoardMetrics.scaleWidth - 4, alignment: .leading)
                 .offset(x: 8, y: CGFloat(h) * BoardMetrics.hourHeight + 3)
+        }
+    }
+
+    @ViewBuilder
+    private func singlePointTimeHint(_ m: BoardMetrics) -> some View {
+        if let minute = singlePointPreviewMinute {
+            // 拖动预览时在左侧刻度列显示移动到的精确 HH:mm，随预览分钟实时更新；
+            // 松手落库用同一个 minute，因此预览文案与持久化时刻一致。
+            Text(Fmt.minuteLabel(minute))
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(Color.black.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(width: m.planOriginX - BoardMetrics.columnGap - 4, height: 16)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color(uiColor: .systemYellow).opacity(0.95))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color(uiColor: .systemYellow), lineWidth: 0.8)
+                )
+                .offset(x: 2, y: CGFloat(minute) / 60 * BoardMetrics.hourHeight - 8)
+                .allowsHitTesting(false)
+                .zIndex(200)
+                .accessibilityHidden(true)
         }
     }
 
@@ -815,6 +845,7 @@ struct DayTimelineBoard: View {
                     originX: m.planOriginX,
                     columnWidth: m.planRegionWidth,
                     hourHeight: BoardMetrics.hourHeight,
+                    onPreviewMinute: { minute in singlePointPreviewMinute = minute },
                     onEdit: { onEditTodo(todo) }
                 )
             }
@@ -1196,6 +1227,70 @@ private struct PlanBlockGestureTracker {
     }
 }
 
+/// 只有一个时刻的单点计划（时间轴上的黄色时刻块）拖动策略：
+/// 没有时长、没有底边拉伸，只有时刻按 15 分钟步长吸附移动。
+private struct SinglePointDragSession: Equatable {
+    /// 长按已到阈值：驱动块高亮
+    var isArmed = false
+    /// 拖动预览到的分钟（nil = 尚无位移预览；松手时以它为准落库）
+    var previewMinute: Int?
+    /// 相对原时刻的分钟增量
+    var minuteDelta = 0
+    /// 吸附后的纵向预览偏移（点）
+    var previewTranslation: CGFloat = 0
+}
+
+private enum SinglePointDragPolicy {
+    /// 单点计划时刻吸附步长：15 分钟
+    static let snapMinutes = 15
+    /// 00:00 在待办里表示「只选日期」不进时间轴，因此单点计划最早 00:15
+    static let minMinute = 15
+    /// 最晚 23:45，再下一档 24:00 不是当天有效时刻
+    static let maxMinute = 1425
+
+    /// 拖动位移（点）→ 最近 15 分钟整点档，并夹在 00:15…23:45
+    static func snappedMinute(startMinute: Int, translation: CGFloat, hourHeight: CGFloat) -> Int {
+        guard hourHeight > 0 else { return max(minMinute, min(maxMinute, startMinute)) }
+        let raw = CGFloat(startMinute) + translation / hourHeight * 60
+        let snapped = Int((raw / CGFloat(snapMinutes)).rounded()) * snapMinutes
+        return max(minMinute, min(maxMinute, snapped))
+    }
+
+    /// 由手势阶段生成会话：未长按达标为空；达标未移动只高亮；
+    /// 移动后给出 15 分钟吸附后的预览分钟（与松手落库值完全一致）。
+    static func dragSession(
+        longPressSucceeded: Bool,
+        translation: CGSize?,
+        startMinute: Int,
+        hourHeight: CGFloat
+    ) -> SinglePointDragSession {
+        guard longPressSucceeded else { return SinglePointDragSession() }
+        var session = SinglePointDragSession()
+        session.isArmed = true
+        guard let translation else { return session }
+        let minute = snappedMinute(
+            startMinute: startMinute,
+            translation: translation.height,
+            hourHeight: hourHeight
+        )
+        session.previewMinute = minute
+        session.minuteDelta = minute - startMinute
+        session.previewTranslation = CGFloat(minute - startMinute) / 60 * hourHeight
+        return session
+    }
+
+    /// 把日期保留年月日、只改时/分（秒归零），用于把单点计划持久化到预览时刻。
+    static func movedDate(_ date: Date, toMinute minute: Int, calendar: Calendar = .current) -> Date {
+        let cal = calendar.date(
+            bySettingHour: minute / 60,
+            minute: minute % 60,
+            second: 0,
+            of: date
+        )
+        return cal ?? date
+    }
+}
+
 private struct PlanBlockCard: View {
     @Environment(\.managedObjectContext) private var context
     /// @ObservedObject：setSchedule / isDone 原地修改时块几何与样式立即重渲染，
@@ -1460,6 +1555,7 @@ private struct PlanBlockCard: View {
 // MARK: - 提醒事项块（黄色，不显示时间范围）
 
 private struct TodoBlockCard: View {
+    @Environment(\.managedObjectContext) private var context
     @ObservedObject var todo: TodoItem
     /// 当天分钟数（决定纵向位置）
     let minute: Int
@@ -1468,7 +1564,12 @@ private struct TodoBlockCard: View {
     let originX: CGFloat
     let columnWidth: CGFloat
     let hourHeight: CGFloat
+    /// 拖动预览分钟（nil = 结束/取消，清掉左侧时间提示）
+    let onPreviewMinute: ((Int?) -> Void)?
     let onEdit: () -> Void
+
+    /// 单体计划拖动会话（@State：UIKit 回调直接写；结束/取消显式复位）
+    @State private var dragSession = SinglePointDragSession()
 
     private var laneWidth: CGFloat {
         max(28, (columnWidth - 2) / CGFloat(max(1, laneCount)))
@@ -1478,7 +1579,19 @@ private struct TodoBlockCard: View {
         max(22, laneWidth - 2)
     }
 
+    /// 预览时按吸附后的时刻移动块；未拖动时用原时刻
+    private var previewMinute: Int {
+        dragSession.previewMinute ?? minute
+    }
+
+    /// 23:5x 的块按固定 26pt 高会超出时间轴底部被裁掉，纵向上夹到可见区域内
+    private var blockY: CGFloat {
+        min(CGFloat(min(max(0, previewMinute), 1439)) / 60 * hourHeight,
+            hourHeight * 24 - 26)
+    }
+
     var body: some View {
+        let armed = dragSession.isArmed
         Text(todo.title)
             .font(.footnote.weight(.medium))
             .foregroundStyle(.primary)
@@ -1488,22 +1601,93 @@ private struct TodoBlockCard: View {
             .frame(width: blockWidth, height: 26, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(uiColor: .systemYellow).opacity(0.32))
+                    .fill(Color(uiColor: .systemYellow).opacity(armed ? 0.48 : 0.32))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color(uiColor: .systemYellow).opacity(0.85), lineWidth: 0.8)
+                    .strokeBorder(
+                        Color(uiColor: .systemYellow).opacity(armed ? 1.0 : 0.85),
+                        lineWidth: armed ? 2 : 0.8
+                    )
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .onTapGesture { onEdit() }
-            // 23:5x 的块按固定 26pt 高会超出时间轴底部被裁掉，纵向上夹到可见区域内
-            .offset(x: originX + CGFloat(lane) * laneWidth,
-                    y: min(CGFloat(min(minute, 1439)) / 60 * hourHeight,
-                           hourHeight * 24 - 26))
-            .zIndex(Double(lane))
+            .overlay {
+                // 与蓝色计划块同一套 UIKit 长按识别器：轻点编辑，长按达标后同一次触摸拖动；
+                // 单点计划只有时刻可移动：SinglePointDragPolicy.snapMinutes = 15 分钟吸附，没有 resize。
+                PlanBlockGestureOverlay(
+                    onBegan: handleGestureBegan,
+                    onChanged: handleGestureChanged,
+                    onEnded: handleGestureEnded,
+                    onReset: handleGestureReset,
+                    onTap: onEdit
+                )
+                .frame(width: blockWidth, height: 26, alignment: .center)
+                .accessibilityHidden(true)
+            }
+            .scaleEffect(armed ? 1.04 : 1)
+            .animation(.easeOut(duration: 0.12), value: armed)
+            .onChange(of: dragSession.isArmed) { _, newArmed in
+                if newArmed { Haptics.light() }
+            }
+            .offset(x: originX + CGFloat(lane) * laneWidth, y: blockY)
+            .zIndex(armed || dragSession.previewMinute != nil ? 100 : Double(lane))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("提醒事项，\(todo.title)")
-            .accessibilityHint("轻点编辑")
+            .accessibilityLabel(
+                dragSession.previewMinute.map { "提醒事项，\(todo.title)，\(Fmt.minuteLabel($0))" }
+                    ?? "提醒事项，\(todo.title)"
+            )
+            .accessibilityHint("轻点编辑，长按后拖动调整时间")
+            .accessibilityAction { onEdit() }
+    }
+
+    // MARK: 手势
+
+    private func handleGestureBegan(_: CGFloat) {
+        dragSession = makeDragSession(translation: nil)
+    }
+
+    private func handleGestureChanged(_: CGFloat, _ translation: CGSize) {
+        let session = makeDragSession(translation: translation)
+        dragSession = session
+        onPreviewMinute?(session.previewMinute)
+    }
+
+    private func handleGestureEnded(_: CGFloat, _ translation: CGSize) {
+        let session = makeDragSession(translation: translation)
+        dragSession = SinglePointDragSession()
+        onPreviewMinute?(nil)
+        commitDrag(session)
+    }
+
+    private func handleGestureReset() {
+        dragSession = SinglePointDragSession()
+        onPreviewMinute?(nil)
+    }
+
+    private func makeDragSession(translation: CGSize?) -> SinglePointDragSession {
+        SinglePointDragPolicy.dragSession(
+            longPressSucceeded: true,
+            translation: translation,
+            startMinute: minute,
+            hourHeight: hourHeight
+        )
+    }
+
+    /// 松手持久化：与左侧提示/块预览用的是同一个 session.previewMinute，保证显示与落库一致。
+    private func commitDrag(_ session: SinglePointDragSession) {
+        guard let newMinute = session.previewMinute, newMinute != minute else { return }
+        // 云同步可能已删除这条待办：对象脱离 context 后写入会被静默丢弃
+        guard todo.managedObjectContext != nil, let due = todo.dueDate else { return }
+        if let rule = todo.repeatRule, rule.hasPrefix("hour:"), let last = todo.lastDoneDate {
+            // 小时循环的下一轮从上次完成时刻滚动：等量平移锚点，钟点随预览移动
+            todo.lastDoneDate = last.addingTimeInterval(TimeInterval(session.minuteDelta) * 60)
+        } else if todo.isSkipAfterEnd, let last = todo.lastDoneDate {
+            todo.lastDoneDate = SinglePointDragPolicy.movedDate(last, toMinute: newMinute)
+        } else {
+            todo.dueDate = SinglePointDragPolicy.movedDate(due, toMinute: newMinute)
+        }
+        LTData.save(context)
+        Haptics.light()
     }
 }
 

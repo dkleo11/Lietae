@@ -134,12 +134,12 @@ def main() -> None:
         if needle not in overlay:
             fail(f"UIKit 手势层缺少滚动共存/锁定接线：{needle}")
 
-    # 只改 PlanBlockCard 已排计划：待办/实况记录/普通编辑器口径不动
+    # 待办提醒块接入的是单点拖动策略：不得混用有时段块的 PlanBlockDragPolicy（5 分钟/拉伸）
     todo = extract(text, "private struct TodoBlockCard", "// MARK: - 时间轴计划块手势", "TodoBlockCard")
-    for forbidden in ["PlanBlockGestureOverlay", "PlanBlockDragPolicy", "dragSession", "onLongPressGesture"]:
+    for forbidden in ["PlanBlockDragPolicy", "onLongPressGesture"]:
         if forbidden in todo:
-            fail(f"普通待办块不应接入计划块拖动能力：{forbidden}")
-    if ".frame(width: blockWidth, height: 26" not in todo or ".onTapGesture { onEdit() }" not in todo:
+            fail(f"单点提醒块不应接入有时段块的计划块拖动策略：{forbidden}")
+    if ".frame(width: blockWidth, height: 26" not in todo or "onTap: onEdit" not in todo:
         fail("待办块固定 26pt 高与轻点编辑行为被改动")
     if "var endMinute: Int { min(1440, minute + 30) }" not in text:
         fail("待办 30 分钟分道占位口径被改动")
@@ -150,6 +150,41 @@ def main() -> None:
     for needle in ["max(5, endMinuteValue - startMinuteValue)", "start = min(start, 1435)"]:
         if needle not in editor:
             fail(f"普通计划编辑器时段下限被误改：{needle}")
+
+    # --- 1b. 单点计划（黄色时刻块）直接拖动 + 左侧预览时间 ---
+    board = extract(text, "struct DayTimelineBoard", "// MARK: - 单个计划块", "DayTimelineBoard")
+    for needle in [
+        "@State private var singlePointPreviewMinute: Int?",
+        "singlePointPreviewMinute = minute",
+        "Fmt.minuteLabel(minute)",
+        "singlePointTimeHint(m)",
+    ]:
+        if needle not in board:
+            fail(f"左侧时间轴缺少单点拖动预览时间接线：{needle}")
+    if "onPreviewMinute:" not in board:
+        fail("DayTimelineBoard 未把预览回调传给单点计划块")
+    for hook in [
+        "PlanBlockGestureOverlay(",
+        "onBegan: handleGestureBegan",
+        "onChanged: handleGestureChanged",
+        "onEnded: handleGestureEnded",
+        "onReset: handleGestureReset",
+        "onTap: onEdit",
+    ]:
+        if hook not in todo:
+            fail(f"单点计划块缺少拖动/轻点接线：{hook}")
+    for needle in [
+        "SinglePointDragPolicy.dragSession(",
+        "SinglePointDragPolicy.snapMinutes",
+        "session.previewMinute",
+        "todo.dueDate =",
+        "LTData.save(context)",
+        "onPreviewMinute?(nil)",
+    ]:
+        if needle not in todo:
+            fail(f"单点计划块缺少 15 分钟吸附/落库/预览复位接线：{needle}")
+    if "PlanBlockDragPolicy.mode" in todo or "durationMinutes" in todo:
+        fail("单点计划块不应走有时段块的 move/resize 策略（只有时刻可移动）")
 
     # --- 2. 抽取纯逻辑段并用独立 Swift 程序验证行为 ---
     policy = extract(
@@ -445,6 +480,84 @@ let tinyScrollSession = sessionFor(tinyScroll, startY: 20, translation: CGSize(w
                                    realHeight: oneMinHeight)
 check(!tinyScrollSession.isArmed && tinyScrollSession.mode == nil,
       "1 分钟块普通纵滑不误触发高亮或拖动")
+
+// ===== 单点计划（只有时刻，无时长）：只移动、15 分钟吸附 =====
+check(SinglePointDragPolicy.snapMinutes == 15, "单点计划吸附步长 = 15 分钟")
+check(SinglePointDragPolicy.minMinute == 15, "单点计划下界 00:15（00:00 会被视为只选日期）")
+check(SinglePointDragPolicy.maxMinute == 1425, "单点计划上界 23:45")
+
+let pointBeforeArm = SinglePointDragPolicy.dragSession(
+    longPressSucceeded: false,
+    translation: CGSize(width: 0, height: 120),
+    startMinute: 600,
+    hourHeight: h
+)
+check(!pointBeforeArm.isArmed && pointBeforeArm.previewMinute == nil,
+      "单点计划未长按达标：不高亮、不产生预览")
+
+let pointArmed = SinglePointDragPolicy.dragSession(
+    longPressSucceeded: true,
+    translation: nil,
+    startMinute: 600,
+    hourHeight: h
+)
+check(pointArmed.isArmed && pointArmed.previewMinute == nil,
+      "单点计划长按达标仅高亮，尚无位移预览")
+
+let pointDown = SinglePointDragPolicy.dragSession(
+    longPressSucceeded: true,
+    translation: CGSize(width: 0, height: 20),
+    startMinute: 600,
+    hourHeight: h
+)
+check(pointDown.isArmed && pointDown.previewMinute == 615 && pointDown.minuteDelta == 15,
+      "单点计划下拖 20pt：10:00 -> 10:15（就近 15 分钟吸附）")
+check(near(pointDown.previewTranslation, 13.5),
+      "单点计划拖动预览按吸附后的时刻偏移（10:15）")
+
+let pointUp = SinglePointDragPolicy.dragSession(
+    longPressSucceeded: true,
+    translation: CGSize(width: 0, height: -18),
+    startMinute: 600,
+    hourHeight: h
+)
+check(pointUp.previewMinute == 585 && pointUp.minuteDelta == -15,
+      "单点计划上拖 18pt：10:00 -> 09:45")
+
+let pointHalf = SinglePointDragPolicy.dragSession(
+    longPressSucceeded: true,
+    translation: CGSize(width: 0, height: 60),
+    startMinute: 600,
+    hourHeight: h
+)
+check(pointHalf.previewMinute == 660 && pointHalf.minuteDelta == 60,
+      "单点计划下拖 60pt = 60 分钟（11:00）")
+
+let pointLow = SinglePointDragPolicy.dragSession(
+    longPressSucceeded: true,
+    translation: CGSize(width: 0, height: -9999),
+    startMinute: 600,
+    hourHeight: h
+)
+check(pointLow.previewMinute == 15 && near(pointLow.previewTranslation, -526.5),
+      "单点计划上界夹在 00:15")
+
+let pointHigh = SinglePointDragPolicy.dragSession(
+    longPressSucceeded: true,
+    translation: CGSize(width: 0, height: 9999),
+    startMinute: 600,
+    hourHeight: h
+)
+check(pointHigh.previewMinute == 1425 && near(pointHigh.previewTranslation, 742.5),
+      "单点计划下界夹在 23:45")
+
+let pointSnapTwice = SinglePointDragPolicy.snappedMinute(
+    startMinute: 600,
+    translation: CGFloat(17) / 60 * h,
+    hourHeight: h
+)
+check(pointSnapTwice == 615,
+      "单点计划位移 17 分钟吸附到最近的 15 分钟档（10:17 -> 10:15）")
 
 if failed > 0 {
     print("[FAIL] 共 \(failed) 条断言失败")
