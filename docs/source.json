@@ -84,6 +84,15 @@
    },
    "versions": [
     {
+     "version": "2.3.0",
+     "buildVersion": "12",
+     "date": "2026-12-22T03:46:53Z",
+     "downloadURL": "https://github.com/dkleo11/Lietae/releases/download/v2.3.0/Lietae-2.3.0.ipa",
+     "size": 4814825,
+     "localizedDescription": "日页时间轴极短的 1 分钟计划块也能长按命中、拖动与调时长（触摸热区最小 26pt，视觉高度不变；时长下限放宽到 1 分钟，落库不再被撑回 5 分钟）；只有单个时刻的黄色时刻块支持长按后直接拖动，按 15 分钟整档吸附，范围 00:15–23:45，拖动时左侧刻度列实时预览落点 HH:mm。",
+     "minOSVersion": "17.0"
+    },
+    {
      "version": "2.2.0",
      "buildVersion": "11",
      "date": "2026-12-22T02:20:00Z",
@@ -186,6 +195,15 @@
   }
  ],
  "news": [
+  {
+   "title": "Lietae 2.3.0：1 分钟小块也能拖动，单点时刻计划可直接拖",
+   "identifier": "lietae-2.3.0-release",
+   "caption": "时间轴上 1 分钟等极短计划块的触摸热区扩到至少 26pt，长按可命中、拖动、调时长，时长下限放宽到 1 分钟；单个时刻的黄色时刻块长按后可直接拖动，按 15 分钟吸附并在左侧预览时间。",
+   "date": "2026-12-22",
+   "notify": true,
+   "appID": "com.leo.shiji",
+   "url": "https://github.com/dkleo11/Lietae/releases/tag/v2.3.0"
+  },
   {
    "title": "Lietae 2.2.0：时间线直接编辑与删除，记录冲突自动裁切并说明",
    "identifier": "lietae-2.2.0-release",
