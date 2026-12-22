@@ -19,8 +19,8 @@ targets:
       path: LT/Info.plist
       properties:
         CFBundleDisplayName: Lietae
-        CFBundleShortVersionString: "2.1.2"
-        CFBundleVersion: "10"
+        CFBundleShortVersionString: "2.2.0"
+        CFBundleVersion: "11"
         # 备选应用图标：设置 › 应用图标 里可切换（PNG 在 bundle 根，文件名 = 这里的 key）
         CFBundleIcons:
           CFBundleAlternateIcons:
