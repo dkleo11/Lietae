@@ -60,8 +60,16 @@ def main() -> None:
     )
 
     # --- 1. 真实入口接线（只做装配检查，行为由下面纯逻辑编译执行验证） ---
-    if "PlanBlockGestureOverlay(" not in card or ".overlay {" not in card:
+    if "PlanBlockGestureOverlay(" not in card or ".overlay" not in card:
         fail("PlanBlockCard 未通过 overlay 挂载 UIKit 手势层")
+    for needle in [
+        "hitHeight",
+        "PlanBlockDragPolicy.hitHeight(",
+        "PlanBlockDragPolicy.clampedSchedule(",
+        "minDurationMinutes",
+    ]:
+        if needle not in card:
+            fail(f"PlanBlockCard 缺少 1 分钟块命中/落库接线：{needle}")
     for hook in [
         "onBegan: handleGestureBegan",
         "onChanged: handleGestureChanged",
@@ -126,6 +134,23 @@ def main() -> None:
         if needle not in overlay:
             fail(f"UIKit 手势层缺少滚动共存/锁定接线：{needle}")
 
+    # 只改 PlanBlockCard 已排计划：待办/实况记录/普通编辑器口径不动
+    todo = extract(text, "private struct TodoBlockCard", "// MARK: - 时间轴计划块手势", "TodoBlockCard")
+    for forbidden in ["PlanBlockGestureOverlay", "PlanBlockDragPolicy", "dragSession", "onLongPressGesture"]:
+        if forbidden in todo:
+            fail(f"普通待办块不应接入计划块拖动能力：{forbidden}")
+    if ".frame(width: blockWidth, height: 26" not in todo or ".onTapGesture { onEdit() }" not in todo:
+        fail("待办块固定 26pt 高与轻点编辑行为被改动")
+    if "var endMinute: Int { min(1440, minute + 30) }" not in text:
+        fail("待办 30 分钟分道占位口径被改动")
+    record = extract(text, "private func recordBlocks", "private func recordEmptyState", "recordBlocks")
+    if ".allowsHitTesting(false)" not in record:
+        fail("实况记录块不再只读（allowHitTesting 被改动）")
+    editor = extract(text, "struct PlanBlockEditor: View", "// MARK: - 未排时段排序面板", "PlanBlockEditor")
+    for needle in ["max(5, endMinuteValue - startMinuteValue)", "start = min(start, 1435)"]:
+        if needle not in editor:
+            fail(f"普通计划编辑器时段下限被误改：{needle}")
+
     # --- 2. 抽取纯逻辑段并用独立 Swift 程序验证行为 ---
     policy = extract(
         text,
@@ -176,8 +201,8 @@ private func sessionFor(
 func runChecks() {
 let h: CGFloat = 54
 let realHeight: CGFloat = 30.0 / 60 * h   // 27pt
-let base: CGFloat = PlanBlockDragPolicy.baseHeight(realHeight: realHeight)
-check(near(base, 26), "baseHeight = max(26, realHeight - 1.5)")
+let base: CGFloat = PlanBlockDragPolicy.baseHeight(realHeight: realHeight, hourHeight: h)
+check(near(base, 25.5), "baseHeight = max(1 分钟视觉高度, realHeight - 1.5)")
 
 // ===== 新核心：原地不动达到阈值就高亮（不需要移动事件） =====
 var hold = PlanBlockGestureTracker()
@@ -317,8 +342,8 @@ let resizeClampLow = PlanBlockDragPolicy.dragSession(
     startMinute: 60, durationMinutes: 30, baseEndMinute: 90,
     hourHeight: h, realHeight: realHeight
 )
-check(near(resizeClampLow.resizeTranslation, -13.5) && resizeClampLow.resizeMinutes == -15,
-      "改时长下界 15 分钟（30 - 15）")
+check(near(resizeClampLow.resizeTranslation, -26.1) && resizeClampLow.resizeMinutes == -29,
+      "改时长下界 1 分钟（30 - 29）")
 
 let resizeClampHigh = PlanBlockDragPolicy.dragSession(
     longPressSucceeded: true,
@@ -346,6 +371,80 @@ let beforeArmDrag = PlanBlockDragPolicy.dragSession(
 check(!beforeArmDrag.isArmed && beforeArmDrag.mode == nil
       && beforeArmDrag.moveTranslation == 0,
       "未长按达标：即使传入位移也不高亮、不拖动")
+
+// ===== 1 分钟单点块：视觉约 1pt、热区扩大、最小时长 1 分钟 =====
+let oneMinHeight = PlanBlockDragPolicy.minimumVisualHeight(hourHeight: h)
+check(near(oneMinHeight, 0.9), "1 分钟视觉高度 = 0.9pt（约 1px）")
+let oneBase = PlanBlockDragPolicy.baseHeight(realHeight: oneMinHeight, hourHeight: h)
+check(near(oneBase, oneMinHeight), "1 分钟块视觉不再被强制拉到 26pt")
+let oneHit = PlanBlockDragPolicy.hitHeight(visualHeight: oneBase)
+check(oneHit >= 26, "1 分钟块长按命中热区扩大到至少 26pt")
+check(PlanBlockDragPolicy.mode(startLocationY: 5, baseHeight: oneBase, hitHeight: oneHit) == .move,
+      "1 分钟块扩大热区上半 = 整块移动")
+check(PlanBlockDragPolicy.mode(startLocationY: 20, baseHeight: oneBase, hitHeight: oneHit) == .resize,
+      "1 分钟块扩大热区下半 = 底部拉伸热区")
+
+let oneMinDown = PlanBlockDragPolicy.dragSession(
+    longPressSucceeded: true,
+    dragStartLocationY: 20,
+    translation: CGSize(width: 0, height: -999),
+    startMinute: 60, durationMinutes: 1, baseEndMinute: 61,
+    hourHeight: h, realHeight: oneMinHeight
+)
+check(oneMinDown.mode == .resize && near(oneMinDown.resizeTranslation, 0)
+      && oneMinDown.resizeMinutes == 0,
+      "单分钟块向下调时长被夹在 0，保持 1 分钟")
+let oneMinUp = PlanBlockDragPolicy.dragSession(
+    longPressSucceeded: true,
+    dragStartLocationY: 20,
+    translation: CGSize(width: 0, height: 5),
+    startMinute: 60, durationMinutes: 1, baseEndMinute: 61,
+    hourHeight: h, realHeight: oneMinHeight
+)
+check(oneMinUp.mode == .resize && near(oneMinUp.resizeTranslation, 5)
+      && oneMinUp.resizeMinutes == 5,
+      "单分钟块向上调时长仍按 5 分钟吸附放大")
+
+let clamp1439 = PlanBlockDragPolicy.clampedSchedule(startMinute: 1439, endMinute: 1500)
+check(clamp1439.start == 1439 && clamp1439.end == 1440,
+      "start=1439 只能产生 end=1440，不能越过 24:00")
+let clampOutOfRange = PlanBlockDragPolicy.clampedSchedule(startMinute: 2000, endMinute: 2000)
+check(clampOutOfRange.start == 1439 && clampOutOfRange.end == 1440,
+      "start 超界夹到 1439，end 夹到 1440")
+let clampEndNotAfterStart = PlanBlockDragPolicy.clampedSchedule(startMinute: 60, endMinute: 60)
+check(clampEndNotAfterStart.start == 60 && clampEndNotAfterStart.end == 61,
+      "禁止 end<=start：至少保留 1 分钟")
+
+let at1439ResizeUp = PlanBlockDragPolicy.dragSession(
+    longPressSucceeded: true,
+    dragStartLocationY: 20,
+    translation: CGSize(width: 0, height: 9999),
+    startMinute: 1439, durationMinutes: 1, baseEndMinute: 1440,
+    hourHeight: h, realHeight: oneMinHeight
+)
+check(at1439ResizeUp.mode == .resize && near(at1439ResizeUp.resizeTranslation, 0)
+      && at1439ResizeUp.resizeMinutes == 0,
+      "1439 单分钟块不能再向下拉伸越过 1440")
+let at1439MoveUp = PlanBlockDragPolicy.dragSession(
+    longPressSucceeded: true,
+    dragStartLocationY: 5,
+    translation: CGSize(width: 0, height: -54),
+    startMinute: 1439, durationMinutes: 1, baseEndMinute: 1440,
+    hourHeight: h, realHeight: oneMinHeight
+)
+check(at1439MoveUp.mode == .move && at1439MoveUp.moveMinutes == -60,
+      "1439 单分钟块仍可向上整块拖动 60 分钟")
+
+// 1 分钟块上的普通纵滑同样不抢滚动、不产生拖动
+var tinyScroll = PlanBlockGestureTracker()
+_ = tinyScroll.began(localPoint: CGPoint(x: 12, y: 20), windowPoint: CGPoint(x: 100, y: 200))
+check(tinyScroll.moved(windowPoint: CGPoint(x: 100, y: 215)) == .failed,
+      "1 分钟块普通纵滑位移 >10pt 立即失败交还 List")
+let tinyScrollSession = sessionFor(tinyScroll, startY: 20, translation: CGSize(width: 0, height: 120),
+                                   startMinute: 60, durationMinutes: 1, baseEndMinute: 61,
+                                   realHeight: oneMinHeight)
+check(!tinyScrollSession.isArmed && tinyScrollSession.mode == nil,
+      "1 分钟块普通纵滑不误触发高亮或拖动")
 
 if failed > 0 {
     print("[FAIL] 共 \(failed) 条断言失败")

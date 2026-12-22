@@ -732,8 +732,8 @@ struct DayTimelineBoard: View {
         }
         var entries: [Entry] = []
         for p in plans.filter({ $0.isScheduled }) {
-            let s = max(0, min(1435, p.startMinuteResolved))
-            let e = min(1440, max(s + 5, p.endMinuteResolved))
+            let s = max(0, min(1439, p.startMinuteResolved))
+            let e = min(1440, max(s + 1, p.endMinuteResolved))
             // 渲染最小高度 26pt ≈ 29 分钟：分道按视觉占位算，
             // 否则首尾相接的两个 15 分钟块会落在同一 lane 上叠压
             let visualEnd = min(1440, max(e, s + 29))
@@ -978,22 +978,59 @@ private enum PlanBlockDragPolicy {
     /// 块底 12pt 内按下 = 拉伸，其余 = 整块移动
     static let resizeEdgeHeight: CGFloat = 12
     static let snapMinutes = 5
-    static let minBlockHeight: CGFloat = 26
+    /// 仅 PlanBlockCard 已排计划使用的时长下限：1 分钟（普通事件/待办与编辑器不受影响）
+    static let minDurationMinutes = 1
+    /// 1 分钟块视觉高度约 1pt 时的最小触摸热区，保证长按可命中
+    static let minHitHeight: CGFloat = 26
 
-    /// 按下瞬间的块高（无拖动预览），与 previewHeight 的基准口径一致
-    static func baseHeight(realHeight: CGFloat) -> CGFloat {
-        max(minBlockHeight, realHeight - 1.5)
+    /// 1 分钟对应的视觉高度（54pt/小时下约 0.9pt ≈ 1px）
+    static func minimumVisualHeight(hourHeight: CGFloat) -> CGFloat {
+        hourHeight / 60 * CGFloat(minDurationMinutes)
     }
 
-    /// 块底 12pt 内按下 = 拉伸，其余 = 整块移动
-    static func mode(startLocationY: CGFloat, baseHeight: CGFloat) -> PlanBlockDragMode {
-        startLocationY > baseHeight - resizeEdgeHeight ? .resize : .move
+    /// 按下瞬间的块高（无拖动预览），与 previewHeight 的基准口径一致：
+    /// 视觉最低到 1 分钟，不把 1 分钟块的时长/高度强制拉长
+    static func baseHeight(realHeight: CGFloat, hourHeight: CGFloat) -> CGFloat {
+        max(minimumVisualHeight(hourHeight: hourHeight), realHeight - 1.5)
+    }
+
+    /// 触摸热区高度：细到约 1pt 的 1 分钟块也扩到至少 26pt 以支持长按
+    static func hitHeight(visualHeight: CGFloat) -> CGFloat {
+        max(minHitHeight, visualHeight)
+    }
+
+    /// 块底 12pt 内按下 = 拉伸，其余 = 整块移动。
+    /// 1 分钟等超矮块（视觉高 < 12pt）的热区向下扩大，按扩大后的命中区上下半分：
+    /// 上半移动、下半拉伸（下半同时覆盖视觉块底部与块下方扩出的热区）。
+    static func mode(
+        startLocationY: CGFloat,
+        baseHeight: CGFloat,
+        hitHeight: CGFloat? = nil
+    ) -> PlanBlockDragMode {
+        let hit = hitHeight.map { max($0, baseHeight) } ?? baseHeight
+        if baseHeight < resizeEdgeHeight && hit > baseHeight {
+            return startLocationY > hit / 2 ? .resize : .move
+        }
+        return startLocationY > baseHeight - resizeEdgeHeight ? .resize : .move
     }
 
     /// 按 5 分钟吸附：位移（点）→ 分钟增量
     static func snappedMinutes(translation: CGFloat, hourHeight: CGFloat) -> Int {
         guard hourHeight > 0 else { return 0 }
         return Int((translation / hourHeight * 60 / CGFloat(snapMinutes)).rounded()) * snapMinutes
+    }
+
+    /// 拖动改时长允许的最小增量：往下最多缩到总共 1 分钟（仍禁止 end<=start）
+    static func resizeLowerMinute(durationMinutes: Int) -> Int {
+        min(0, minDurationMinutes - max(minDurationMinutes, durationMinutes))
+    }
+
+    /// 落库前统一夹取：start ∈ 0…1439，end ∈ start+1…1440。
+    /// start=1439 时 end 只能是 1440；任何 end<=start 的输入都会被抬到至少 1 分钟。
+    static func clampedSchedule(startMinute: Int, endMinute: Int) -> (start: Int, end: Int) {
+        let s = max(0, min(1439, startMinute))
+        let e = max(s + minDurationMinutes, min(1440, endMinute))
+        return (s, min(1440, e))
     }
 
     /// 由手势阶段生成会话：
@@ -1014,7 +1051,12 @@ private enum PlanBlockDragPolicy {
         var session = PlanBlockDragSession()
         session.isArmed = true
         guard let startY = dragStartLocationY, let translation else { return session }
-        let mode = mode(startLocationY: startY, baseHeight: baseHeight(realHeight: realHeight))
+        let base = baseHeight(realHeight: realHeight, hourHeight: hourHeight)
+        let mode = mode(
+            startLocationY: startY,
+            baseHeight: base,
+            hitHeight: hitHeight(visualHeight: base)
+        )
         session.mode = mode
         switch mode {
         case .move:
@@ -1025,11 +1067,14 @@ private enum PlanBlockDragPolicy {
             session.moveMinutes = snappedMinutes(translation: clamped, hourHeight: hourHeight)
         case .resize:
             let upperPoint = CGFloat(max(0, 1440 - baseEndMinute)) / 60 * hourHeight
-            let lowerMinute = durationMinutes >= 15 ? 15 - durationMinutes : 0
+            let lowerMinute = resizeLowerMinute(durationMinutes: durationMinutes)
+            let upperMinute = 1440 - baseEndMinute
             let lowerPoint = CGFloat(lowerMinute) / 60 * hourHeight
             let clamped = max(lowerPoint, min(upperPoint, translation.height))
             session.resizeTranslation = clamped
-            session.resizeMinutes = snappedMinutes(translation: clamped, hourHeight: hourHeight)
+            let snapped = snappedMinutes(translation: clamped, hourHeight: hourHeight)
+            // 5 分钟吸附后再按 1 分钟下限/24:00 边界夹一次，禁止 end<=start
+            session.resizeMinutes = max(lowerMinute, min(upperMinute, snapped))
         }
         return session
     }
@@ -1178,16 +1223,23 @@ private struct PlanBlockCard: View {
     private var resizeMinutes: Int { dragSession.resizeMinutes }
 
     private var startMinute: Int {
-        max(0, min(1435, item.startMinuteResolved))
+        max(0, min(1439, item.startMinuteResolved))
     }
 
     private var baseEndMinute: Int {
-        // 与 setSchedule 写入端同一口径：至少 5 分钟、不超过 1440
-        min(1440, max(startMinute + 5, item.endMinuteResolved))
+        // PlanBlockCard 已排计划按 1 分钟下限读回：startMinute 原始字段存在时以 endMinute 原值为准，
+        // 避免拖动落库的 1 分钟块被旧的 min-5 兜底撑成 5 分钟；仍夹在 start+1…1440
+        let rawEnd: Int
+        if item.startMinute >= 0 {
+            rawEnd = Int(item.endMinute)
+        } else {
+            rawEnd = item.endMinuteResolved
+        }
+        return min(1440, max(startMinute + PlanBlockDragPolicy.minDurationMinutes, rawEnd))
     }
 
     private var durationMinutes: Int {
-        max(5, baseEndMinute - startMinute)
+        max(PlanBlockDragPolicy.minDurationMinutes, baseEndMinute - startMinute)
     }
 
     private var realHeight: CGFloat {
@@ -1199,11 +1251,18 @@ private struct PlanBlockCard: View {
     }
 
     private var previewEnd: Int {
-        max(previewStart + 5, min(1440, previewStart + durationMinutes + resizeMinutes))
+        max(previewStart + PlanBlockDragPolicy.minDurationMinutes,
+            min(1440, previewStart + durationMinutes + resizeMinutes))
     }
 
     private var previewHeight: CGFloat {
-        max(26, realHeight + resizeTranslation - 1.5)
+        max(PlanBlockDragPolicy.minimumVisualHeight(hourHeight: hourHeight),
+            realHeight + resizeTranslation - 1.5)
+    }
+
+    /// 1 分钟块视觉约 1pt；手势层用至少 26pt 的热区接住长按，不把块高强制拉长
+    private var hitHeight: CGFloat {
+        PlanBlockDragPolicy.hitHeight(visualHeight: previewHeight)
     }
 
     private var laneWidth: CGFloat {
@@ -1218,7 +1277,8 @@ private struct PlanBlockCard: View {
         // 23:5x 开始的块按真实高度会越过时间轴底部被裁成一条细线：按真实高度上夹到可见区域
         // （用 realHeight 而不是 previewHeight，拖动拉伸时块顶不会跟着动）
         let raw = CGFloat(startMinute) / 60 * hourHeight
-        return min(raw, BoardMetrics.totalHeight - max(26, realHeight))
+        let visualHeight = max(PlanBlockDragPolicy.minimumVisualHeight(hourHeight: hourHeight), realHeight)
+        return min(raw, BoardMetrics.totalHeight - visualHeight)
     }
 
     var body: some View {
@@ -1231,6 +1291,8 @@ private struct PlanBlockCard: View {
                 // 不用 SwiftUI sequenced 手势：它的 updating 在手指停住时不会回调，
                 // 长按达标也不会出高亮。UIKit 长按识别器在阈值到达即进入 .began，
                 // 回调 onBegan 立即把 isArmed 置真；同一次触摸的后续移动继续走 onChanged。
+                // 1 分钟块视觉约 1pt，覆盖层扩到 hitHeight（至少 26pt）并上下居中，
+                // 这样紧贴 00:00 / 24:00 的块也有一半热区落在可见区域内，长按可命中。
                 PlanBlockGestureOverlay(
                     onBegan: handleGestureBegan,
                     onChanged: handleGestureChanged,
@@ -1238,6 +1300,7 @@ private struct PlanBlockCard: View {
                     onReset: handleGestureReset,
                     onTap: onEdit
                 )
+                .frame(width: blockWidth, height: hitHeight, alignment: .center)
                 .accessibilityHidden(true)
             }
             .opacity(item.isDone ? 0.6 : 1)
@@ -1358,17 +1421,39 @@ private struct PlanBlockCard: View {
             let shift = session.moveMinutes
             guard shift != 0 else { return }
             let newStart = max(0, min(1440 - durationMinutes, startMinute + shift))
-            item.setSchedule(startMinute: newStart, endMinute: newStart + durationMinutes)
+            let clamped = PlanBlockDragPolicy.clampedSchedule(
+                startMinute: newStart,
+                endMinute: newStart + durationMinutes
+            )
+            applySchedule(startMinute: clamped.start, endMinute: clamped.end)
             LTData.save(context)
             Haptics.light()
         case .resize:
             let delta = session.resizeMinutes
             guard delta != 0 else { return }
-            let newEnd = max(startMinute + 15, min(1440, baseEndMinute + delta))
-            item.setSchedule(startMinute: startMinute, endMinute: newEnd)
+            let newEnd = max(startMinute + PlanBlockDragPolicy.minDurationMinutes,
+                             min(1440, baseEndMinute + delta))
+            let clamped = PlanBlockDragPolicy.clampedSchedule(
+                startMinute: startMinute,
+                endMinute: newEnd
+            )
+            applySchedule(startMinute: clamped.start, endMinute: clamped.end)
             LTData.save(context)
             Haptics.light()
         }
+    }
+
+    /// PlanBlockCard 拖动落库：直接写入同一组字段，但下限用 1 分钟。
+    /// 不能走 PlanItem.setSchedule：它把 start 夹到 1435、end 至少 start+5，
+    /// 会把刚拖出来的 1 分钟块撑回 5 分钟，1439 的单分钟块也会被推回 1435。
+    private func applySchedule(startMinute: Int, endMinute: Int) {
+        let clamped = PlanBlockDragPolicy.clampedSchedule(
+            startMinute: startMinute,
+            endMinute: endMinute
+        )
+        item.startMinute = Int16(clamped.start)
+        item.endMinute = Int16(clamped.end)
+        item.hour = Int16(clamped.start / 60)
     }
 }
 
